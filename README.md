@@ -46,6 +46,13 @@ Com uma pasta indicada pelo humano, dentro ou fora de um repositório, a skill u
 - Um `SKILL.md` não leva link fora de bloco de código: a cópia que uma pasta de trabalho guarda dele fica em outro lugar, e o link quebraria.
 - Toda skill tem uma linha na lista Skills deste README, com link para o `SKILL.md`, e uma linha na tabela Onde cada skill grava. Nenhum outro documento entra no repositório sem link a partir deste README. O GitHub confere a cada push, no workflow `Check`, se todo documento tem link neste README e se os links deste README apontam arquivos que existem.
 
+## Contribuições
+
+Uma contribuição chega por pull request.
+
+- Os commits precisam de assinatura verificada pelo GitHub: sem ela, o pull request pode ficar bloqueado para o merge.
+- Valem as Convenções deste README: uma skill nova entra com a linha dela na lista Skills e na tabela Onde cada skill grava.
+
 ## Licença
 
 [MIT](./LICENSE).
