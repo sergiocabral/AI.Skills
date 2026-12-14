@@ -1,10 +1,12 @@
-# Confere, a cada push, se todo documento Markdown do repositório tem link no
-# README.md e se os links do README.md apontam arquivos que existem.
+# Confere, a cada push e a cada pull request, se todo documento Markdown do
+# repositório tem link no README.md e se os links do README.md apontam arquivos
+# que existem. Num pull request, confere o resultado do merge da contribuição.
 name: Check
 
 on:
   push:
     branches: ['**']
+  pull_request:
   workflow_dispatch:
 
 permissions:
