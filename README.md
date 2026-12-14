@@ -44,7 +44,7 @@ Com uma pasta indicada pelo humano, dentro ou fora de um repositório, a skill u
 - As skills estão em português do Brasil. Nomes de skills, de arquivos e de pastas ficam em inglês.
 - Os links são relativos, começam por `./` ou `../` e não levam âncora, para funcionarem igual em qualquer leitor de Markdown.
 - Um `SKILL.md` não leva link fora de bloco de código: a cópia que uma pasta de trabalho guarda dele fica em outro lugar, e o link quebraria.
-- Toda skill tem uma linha na lista Skills deste README, com link para o `SKILL.md`, e uma linha na tabela Onde cada skill grava. Nenhum outro documento entra no repositório sem link a partir deste README.
+- Toda skill tem uma linha na lista Skills deste README, com link para o `SKILL.md`, e uma linha na tabela Onde cada skill grava. Nenhum outro documento entra no repositório sem link a partir deste README. O GitHub confere a cada push, no workflow `Check`, se todo documento tem link neste README e se os links deste README apontam arquivos que existem.
 
 ## Licença
 
