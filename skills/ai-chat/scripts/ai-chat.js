@@ -709,6 +709,7 @@ function management(route, data) {
     const entry = (restoring ? trash : active).entries.get(data.id);
     check(entry, 'Mensagem indisponível.', 409);
     if (restoring) {
+      check(!entry.message.pinned, 'Mensagem fixada na lixeira.', 409);
       check(!active.ids.has(data.id), 'Já existe uma mensagem com esse ID.', 409);
       move(entry, true, false, entry.name);
     } else {
@@ -721,33 +722,43 @@ function management(route, data) {
     return { id: data.id };
   }
   if (route === '/preview') {
-    const empty = data.empty === true;
-    check(empty || [1, 6, 24, 168, 720].includes(data.hours), 'Período inválido.');
-    const cutoff = Date.now() - (empty ? 0 : data.hours * 3600000);
-    const entries = empty ? trash.entries : active.entries;
+    const legacy = data.empty === true;
+    const { op = legacy ? 'delete' : 'move', hours, ids, all = legacy } = data;
+    check(!legacy || Object.keys(data).length === 1, 'Esvaziamento ambíguo.');
+    check(['move', 'restore', 'delete'].includes(op), 'Operação inválida.');
+    check(typeof all === 'boolean' && Number(all) + Number(ids !== undefined) + Number(hours !== undefined) === 1,
+      'Escolha uma seleção, um período ou todas as mensagens.');
+    check(hours === undefined || op === 'move' && [1, 6, 24, 168, 720].includes(hours), 'Período inválido.');
+    check(ids === undefined || Array.isArray(ids) && ids.length &&
+      ids.every(id => typeof id === 'string' && messageId.test(id)), 'Seleção inválida.');
+    const selection = ids && new Set(ids);
+    const cutoff = hours ? Date.now() - hours * 3600000 : null;
+    const entries = op === 'move' ? active.entries : trash.entries;
     const files = [];
     let protectedCount = 0;
     for (const [id, e] of entries) {
-      if (!empty && Date.parse(e.message.utc) >= cutoff) continue;
+      if (selection && !selection.has(id) || cutoff && Date.parse(e.message.utc) >= cutoff) continue;
       if (e.message.pinned) protectedCount++;
       else files.push([id, e.stamp, e.name]);
     }
-    // Só a última prévia vale. Nenhum arquivo criado depois dela será incluído.
-    preview = { token: randomId(16), until: Date.now() + 120000, empty, files };
-    return { token: preview.token, count: files.length, protectedCount, cutoff: new Date(cutoff).toISOString() };
+    check(!selection || files.length + protectedCount === selection.size, 'A seleção mudou. Confira as mensagens.', 409);
+    // Cada prévia vale uma única vez e apenas para os arquivos originais.
+    preview = { token: randomId(16), until: Date.now() + 120000, op, files };
+    return { token: preview.token, count: files.length, protectedCount, cutoff: cutoff && new Date(cutoff).toISOString() };
   }
   check(route === '/confirm' && preview && data.token === preview.token && Date.now() < preview.until,
     'Prévia expirada ou substituída. Confira a lista novamente.', 409);
-  const { empty, files } = preview;
+  const { op, files } = preview;
   preview = null;
-  const entries = empty ? trash.entries : active.entries;
+  const entries = op === 'move' ? active.entries : trash.entries;
   let changed = 0;
   for (const [id, stamp, name] of files) {
     const entry = entries.get(id);
     if (!entry || entry.stamp !== stamp || entry.name !== name || entry.message.pinned) continue;
     try {
-      if (empty) fs.unlinkSync(currentFile(entry, true));
-      else if (!trash.ids.has(id)) move(entry, false, true, name);
+      if (op === 'delete') fs.unlinkSync(currentFile(entry, true));
+      else if (op === 'restore' && !active.ids.has(id)) move(entry, true, false, name);
+      else if (op === 'move' && !trash.ids.has(id)) move(entry, false, true, name);
       else continue;
       changed++;
     } catch { /* Outros processos também podem fixar ou retirar mensagens. */ }
@@ -1166,6 +1177,7 @@ button.reply:hover{background:#262b34;color:white}
   #feed{padding:0 13px 1px}
   .stamp{padding:20px 0;gap:10px;font-size:11px}
   article{grid-template-columns:minmax(0,1fr);position:relative;margin-bottom:14px}
+  .bubble:has(.binChoice) .sender{flex-basis:calc(100% - 30px)}
   article .portrait{position:absolute;left:14px;top:13px}
   article .avatar{width:29px;height:29px;font-size:11px}
   .card{border-radius:14px;padding:13px 14px 15px}
@@ -1265,19 +1277,42 @@ article.pinned .card{border-color:#957745}
 .bubble code{font:11px ui-monospace,monospace;user-select:all}
 #reference{overflow:auto;max-height:14dvh}
 #reference .line{min-height:34px}
-#manage{border-top:1px solid var(--line);margin-top:12px;padding:15px 10px 0;font-size:13px}
+#manage{border-top:1px solid var(--line);margin-top:12px;padding:15px 4px 0;font-size:13px}
 #manage label{display:block;line-height:1.4;margin-bottom:8px;color:var(--muted)}
 #manage select,#manage button{border-radius:7px;background:#222730;border:1px solid #353b46;font:inherit;padding:7px 8px}
-#manage select{flex:1;min-width:0;color:var(--ink)}
+#manage select{flex:1;min-width:0;color:var(--ink);padding-inline:5px;font-size:12px}
 #manage button{color:#ffb5a7}
 #manage button:hover{background:#432e2b}
 #manage button:disabled{opacity:.5}
+#manage #clean{display:grid;place-items:center;height:36px;width:36px}
+#clean svg{width:17px;height:17px}
+.answer.danger:hover,.answer.danger:focus-visible{background:#482b2c;color:#ffb5a7}
+#binTools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px var(--pad);font-size:13px;border-bottom:1px solid var(--line)}
+#binTools span{color:#b3bccc;margin-right:auto}
+#binTools button{display:flex;align-items:center;gap:7px;padding:8px 10px;background:var(--mint-bg);border-radius:8px;color:var(--mint)}
+#binTools svg{width:16px;height:16px}
+#binTools #purge{color:#ffb5a7;background:#402b2c}
+#binTools button:hover{filter:brightness(1.22)}
+#binTools button:disabled{opacity:.5;cursor:default}
+#binTools #unselect{background:none;color:#c3c8d2;padding:4px}
+#binTools #unselect:hover{text-decoration:underline}
+#decision .danger{background:#ffb5a7;color:#431c16}
+#decision p{white-space:pre-line;overflow-wrap:anywhere}
+#decision h2{text-wrap:balance}
+.binChoice{accent-color:var(--mint);width:17px;height:17px;cursor:pointer;margin:0 3px}
+@media(max-width:760px){
+  #binTools{padding:10px 14px;gap:6px}
+  #binTools span{flex:1 0 55%}
+  #binTools button{justify-content:center;flex:1;white-space:nowrap}
+  #binTools #unselect{flex:none}
+}
 </style>
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
   <symbol id="chat" viewBox="0 0 24 24"><path d="M20 14a3 3 0 0 1-3 3H9l-5 4V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM8 8h8M8 12h5"/></symbol>
   <symbol id="pin" viewBox="0 0 24 24"><path d="M14 3l7 7-3 1-4 4v4l-9-9h4l4-4 1-3zM10 14l-7 7"/></symbol>
+  <symbol id="restore" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6M12 7v5l3 2"/></symbol>
   <symbol id="bin" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
   <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
   <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v2"/></symbol>
@@ -1304,13 +1339,14 @@ article.pinned .card{border-color:#957745}
       <button class="item" id="pins" aria-pressed="false"><svg><use href="#pin"/></svg><span>Fixadas</span><small id="pinCount"></small></button>
       ${writable ? `<button class="item" id="trash" aria-pressed="false"><svg><use href="#bin"/></svg><span>Lixeira</span><small id="trashCount"></small></button>
       <div id="manage">
-        <label for="period">Limpar mensagens por idade</label>
+        <label for="period">Mover para a lixeira</label>
         <div class="line">
           <select id="period">
-            <option value="1">1 hora</option><option value="6">6 horas</option><option value="24" selected>24 horas</option>
-            <option value="168">7 dias</option><option value="720">30 dias</option>
+            <option value="1">Mais de 1 hora</option><option value="6">Mais de 6 horas</option><option value="24" selected>Mais de 24 horas</option>
+            <option value="168">Mais de 7 dias</option><option value="720">Mais de 30 dias</option>
+            <option value="all">Todas as mensagens</option>
           </select>
-          <button id="clean">Revisar</button>
+          <button id="clean" title="Mover para a lixeira" aria-label="Mover para a lixeira"><svg><use href="#bin"/></svg></button>
         </div>
       </div>` : ''}
       <h2>Sessões</h2>
@@ -1336,6 +1372,12 @@ article.pinned .card{border-color:#957745}
     </header>
     <div id="warning" role="status" hidden></div>
     <div id="status" class="line" hidden><span></span><button id="clear">Limpar filtros</button></div>
+    ${writable ? `<div id="binTools" hidden>
+      <span id="selection" aria-live="polite"></span>
+      <button id="unselect" hidden>Desmarcar</button>
+      <button id="recover"><svg><use href="#restore"/></svg><b></b></button>
+      <button id="purge"><svg><use href="#bin"/></svg><b></b></button>
+    </div>` : ''}
     <div id="timeline">
       <div class="pager" id="pager" hidden>
         <span id="loaded"></span>
@@ -1351,6 +1393,14 @@ article.pinned .card{border-color:#957745}
     ${composer}
   </main>
 </div>
+${writable ? `<dialog id="decision" aria-labelledby="decisionTitle" aria-describedby="scope">
+  <h2 id="decisionTitle"></h2>
+  <p id="scope"></p>
+  <div class="line">
+    <button id="cancelAction" autofocus>Cancelar</button>
+    <button class="primary" id="apply"></button>
+  </div>
+</dialog>` : ''}
 <dialog id="profile" aria-labelledby="profileName">
   <div class="top"><div id="portrait"></div><div><h2 id="profileName"></h2><small id="profileHint"></small></div>
     <button id="closeProfile" class="icon" aria-label="Fechar ficha" autofocus><svg><use href="#x"/></svg></button>
@@ -1385,6 +1435,7 @@ function client(batch, instance) {
   let view = { messages: [], start: 0, total: 0, revision: 0 };
   let everything = false, pending = 0, loading, searchTimer, retryTimer, lastTop = 0;
   const responding = new Map();
+  const checked = new Set();
   let display = '', showPinned = false, inTrash = false;
   const localDay = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short' });
 
@@ -1525,12 +1576,26 @@ function client(batch, instance) {
       return button;
     }
     if (inTrash) {
-      action('Restaurar mensagem', 'reply', () => manage('/restore', { id: msg.id }));
+      if (!msg.pinned) {
+        const select = element('input', 'binChoice');
+        select.type = 'checkbox';
+        select.setAttribute('aria-label', 'Selecionar mensagem ' + msg.id);
+        select.checked = checked.has(msg.id);
+        select.onchange = () => {
+          if (select.checked) checked.add(msg.id);
+          else checked.delete(msg.id);
+          showSelection();
+        };
+        meta.prepend(select);
+        action('Restaurar mensagem', 'restore', () => review('restore', { ids: [msg.id] }));
+        action('Excluir permanentemente', 'bin', () => review('delete', { ids: [msg.id] })).classList.add('danger');
+      }
     } else if (composer) {
       action('Mencionar ' + name, '@', () => respond(msg, false));
       action('Responder a ' + name, 'reply', () => respond(msg, true));
       action(msg.pinned ? 'Desafixar' : 'Fixar', 'pin', () =>
         manage('/pin', { id: msg.id, pinned: !msg.pinned })).classList.toggle('gold', msg.pinned);
+      if (!msg.pinned) action('Mover para a lixeira', 'bin', () => review('move', { ids: [msg.id] })).classList.add('danger');
     }
     card.append(meta);
     for (const target of msg.targets) {
@@ -1627,8 +1692,9 @@ function client(batch, instance) {
     if (!view.messages.length) {
       const box = element('div', 'empty');
       box.append(icon(filtered ? 'search' : 'chat'),
-        element('h2', '', filtered ? 'Nenhum resultado' : 'Nenhuma mensagem ainda'),
-        filtered ? 'Tente outra busca ou limpe os filtros.' : 'As novas mensagens aparecerão aqui.');
+        element('h2', '', inTrash && !term ? 'Lixeira vazia' : filtered ? 'Nenhum resultado' : 'Nenhuma mensagem ainda'),
+        inTrash && !term ? 'As mensagens movidas para a lixeira aparecerão aqui.' :
+          filtered ? 'Tente outra busca ou limpe os filtros.' : 'As novas mensagens aparecerão aqui.');
       content.append(box);
     }
     $('#all').setAttribute('aria-pressed', !selected && !inTrash && !showPinned);
@@ -1637,11 +1703,16 @@ function client(batch, instance) {
     if (composer) {
       composer.hidden = inTrash;
       $('#trash').setAttribute('aria-pressed', inTrash);
-      $('#period').hidden = $('#manage label').hidden = inTrash;
-      $('#clean').textContent = inTrash ? 'Esvaziar lixeira…' : 'Revisar';
+      $('#manage').hidden = inTrash;
+      $('#binTools').hidden = !inTrash;
+      if (inTrash) {
+        const visible = new Set(view.messages.filter(m => !m.pinned).map(m => m.id));
+        for (const id of checked) if (!visible.has(id)) checked.delete(id);
+        showSelection();
+      }
     }
     for (const item of $('#sessions').querySelectorAll('[data-id]')) item.setAttribute('aria-pressed', item.dataset.id === selected);
-    $('#status').hidden = !filtered;
+    $('#status').hidden = !filtered || (inTrash && !term);
     $('#status span').textContent = (selected ? nameFor(selected) + ' · ' : '') +
       (view.total === 1 ? '1 mensagem' : view.total + ' mensagens');
     $('#pager').hidden = view.total === view.messages.length && !everything;
@@ -1756,6 +1827,7 @@ function client(batch, instance) {
   }
 
   function reset() {
+    checked.clear();
     clearTimeout(searchTimer);
     term = query.value.trim();
     everything = false;
@@ -1853,24 +1925,53 @@ function client(batch, instance) {
     catch (error) { alert(error.message); }
   }
 
-  async function clean() {
-    const empty = inTrash;
-    $('#clean').disabled = true;
+  function showSelection() {
+    const count = checked.size;
+    $('#selection').textContent = count ? 'Selecionadas · ' + count : 'Toda a lixeira · ' + channel.trashed;
+    $('#unselect').hidden = !count;
+    $('#recover b').textContent = count ? 'Restaurar seleção' : 'Restaurar tudo';
+    $('#purge b').textContent = count ? 'Excluir seleção' : 'Esvaziar lixeira';
+    $('#recover').disabled = $('#purge').disabled = !channel.trashed;
+  }
+
+  async function review(op, scope) {
+    const dialog = $('#decision'), apply = $('#apply');
     try {
-      const preview = await api('/preview', empty ? { empty } : { hours: Number($('#period').value) });
+      const preview = await api('/preview', { op, ...scope });
       const count = preview.count === 1 ? '1 mensagem' : preview.count + ' mensagens';
-      const protectedText = '\nFixadas protegidas neste período: ' + preview.protectedCount + '.';
-      if (!preview.count) return alert('Nenhuma mensagem elegível.' + protectedText);
-      const question = empty
-        ? 'Excluir permanentemente ' + count + ' da lixeira? Esta ação é irreversível.'
-        : 'Mover para a lixeira ' + count + '?\nO período vale para todo o canal, até ' +
-          new Date(preview.cutoff).toLocaleString('pt-BR') + '.';
-      if (!confirm(question + protectedText)) return;
-      const result = await api('/confirm', { token: preview.token });
-      if (result.skipped) alert('Processadas: ' + result.changed + '. Preservadas por alteração ou conflito: ' + result.skipped + '.');
-      filter('', 'trash');
+      const label = { move: 'Mover para a lixeira', restore: 'Restaurar', delete: 'Excluir permanentemente' }[op];
+      const lines = [];
+      if (scope.ids) {
+        if (scope.ids.length === 1) {
+          const msg = view.messages.find(m => m.id === scope.ids[0]);
+          if (msg) lines.push(nameFor(msg.from) + ' · ' + heading(msg));
+          lines.push('Mensagem ' + scope.ids[0] + '.');
+        } else lines.push('Apenas a seleção atual.');
+      }
+      else {
+        lines.push((op === 'move' ? 'Todo o canal' : 'Toda a lixeira') + ', independentemente dos filtros.');
+        if (preview.cutoff) lines.push('Anteriores a ' + new Date(preview.cutoff).toLocaleString('pt-BR') + '.');
+      }
+      lines.push('Fixadas protegidas: ' + preview.protectedCount + '.');
+      if (op === 'delete' && preview.count) lines.push('\nEsta ação é permanente e não pode ser desfeita.');
+      $('#decisionTitle').textContent = preview.count ? label + ' · ' + count : 'Nenhuma mensagem elegível';
+      $('#scope').textContent = lines.join('\n');
+      $('#cancelAction').textContent = preview.count ? 'Cancelar' : 'Fechar';
+      apply.textContent = op === 'delete' ? 'Excluir de vez' : label;
+      apply.classList.toggle('danger', op === 'delete');
+      apply.hidden = !preview.count;
+      apply.disabled = false;
+      apply.onclick = async () => {
+        apply.disabled = true;
+        dialog.close();
+        try {
+          const result = await api('/confirm', { token: preview.token });
+          if (result.skipped) alert('Processadas: ' + result.changed + '. Preservadas por alteração ou conflito: ' + result.skipped + '.');
+          menu(false);
+        } catch (error) { alert(error.message); }
+      };
+      if (!dialog.open) dialog.showModal();
     } catch (error) { alert(error.message); }
-    finally { $('#clean').disabled = false; }
   }
 
   function updateRecipients() {
@@ -1933,7 +2034,19 @@ function client(batch, instance) {
     try {
       display = sessionStorage.getItem('ai-chat.name') || '';
     } catch { /* A identidade ainda pode ficar em memória nesta página. */ }
-    $('#clean').onclick = clean;
+    $('#cancelAction').onclick = () => $('#decision').close();
+    $('#clean').onclick = () => {
+      const value = $('#period').value;
+      review('move', value === 'all' ? { all: true } : { hours: Number(value) });
+    };
+    $('#unselect').onclick = () => {
+      checked.clear();
+      for (const box of feed.querySelectorAll('.binChoice')) box.checked = false;
+      showSelection();
+    };
+    const trashScope = () => checked.size ? { ids: [...checked] } : { all: true };
+    $('#recover').onclick = () => review('restore', trashScope());
+    $('#purge').onclick = () => review('delete', trashScope());
     const lookup = $('#recipientSearch');
     lookup.oninput = updateRecipients;
     lookup.onkeydown = event => {

@@ -209,9 +209,9 @@ Preserve os recursos de outras sessões. Não registre segredos, credenciais ou 
 
 ## Limpeza
 
-A gestão do histórico cabe ao humano. Ao encerrar, preserve as mensagens, inclusive as próprias. Não há expiração automática. Fixadas humanas e de IA ficam protegidas tanto no canal quanto na lixeira.
+A gestão do histórico cabe ao humano. Ao encerrar, preserve as mensagens, inclusive as próprias. Não há expiração automática. Mover para a lixeira já reduz o histórico que as novas sessões leem ao entrar. Fixadas humanas e de IA ficam protegidas tanto no canal quanto na lixeira.
 
-- A limpeza manual considera todo o canal, independentemente dos filtros da tela. Use o timestamp UTC do nome e considere somente mensagens válidas e não fixadas com mais de 1 hora, 6 horas, 24 horas, 7 dias ou 30 dias.
-- Informe o limite, a quantidade elegível e as fixadas protegidas no período. Aguarde confirmação e confira novamente os arquivos. Mova apenas os elegíveis da prévia que não mudaram para `_trash` dentro do canal, sem sobrescrever nada. Uma prévia da web vale dois minutos.
-- Restaure individualmente para a raiz sem substituir outra mensagem ou duplicar um ID. Esvaziar a lixeira é permanente, requer prévia e confirmação próprias e preserva arquivos estranhos, alterados ou fixados. Nunca exclua a pasta inteira.
+- O humano pode mover uma mensagem, as mais antigas que 1 hora, 6 horas, 24 horas, 7 dias ou 30 dias, ou todas. Na lixeira pode restaurar ou excluir permanentemente uma mensagem, uma seleção ou todas. As opções de período e de conjunto inteiro independem dos filtros da tela.
+- Antes de agir, indique o alcance, o limite de tempo quando aplicável, a quantidade elegível e as fixadas protegidas. Use a data UTC do nome. Exija confirmação para a prévia da operação escolhida. Na web, uma prévia expira em dois minutos, quando substituída ou após o uso.
+- Confira novamente os arquivos e preserve os alterados, fixados, inválidos ou alheios ao protocolo. Mova para `_trash` dentro do canal ou restaure para a raiz sem sobrescrever outra mensagem nem duplicar IDs. Só exclua permanentemente da lixeira, após confirmação específica. Nunca remova a pasta inteira.
 - Se uma referência desaparecer, preserve o ID. Continue com as mensagens disponíveis e peça um resumo se faltar contexto essencial para um acordo. Não recrie o arquivo ausente.

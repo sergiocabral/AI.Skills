@@ -525,3 +525,44 @@ test('Apelido por ID, busca de menções, edição simultânea e reversão sem m
   assert.equal((await other.post('/alias', data)).status, 409);
   assert.equal(read('aliases.ini'), 'outro=arquivo');
 });
+
+test('Lixeira por mensagem, seleção ou canal inteiro com escopo explícito e prévias substituíveis', async t => {
+  const { save, read, cli, serve } = sandbox(t);
+  save(file(1), manual(1));
+  save(file(2), manual(2));
+  save(file(3, true), manual(3));
+  const fresh = cli('send', '--id', lua, '--message', 'Agora');
+  const { change, post, history } = await serve();
+  for (const data of [{}, { op: 'delete' }, { op: 'delete', ids: [] }, { ids: ['../'] },
+    { op: 'restore', hours: 1 }, { all: true, ids: [] }, { op: 'abc', all: true }, { empty: true, hours: 1 }]) {
+    assert.equal((await post('/preview', data)).status, 400);
+  }
+  const preview = (op, ids) => change('/preview', ids ? { op, ids } : { op, all: true });
+  const apply = async (op, ids) => change('/confirm', await preview(op, ids));
+  const old = await change('/preview', { hours: 1 });
+  assert.equal(old.count, 2);
+  assert.equal((await apply('move', [id(1)])).changed, 1);
+  const all = await preview('move');
+  assert.equal(all.count, 2);
+  assert.equal(all.protectedCount, 1);
+  assert.equal((await post('/confirm', old)).status, 409);
+  assert.equal((await change('/confirm', all)).changed, 2);
+  save('_trash/' + file(4, true), manual(4));
+  assert.equal((await post('/restore', { id: id(4) })).status, 409);
+  assert.equal((await post('/preview', { op: 'delete', ids: [id(1), id(5)] })).status, 409);
+  const restore = await preview('restore', [id(1), id(2)]);
+  save(file(1), manual(1, { body: 'Outra mensagem' }));
+  assert.deepEqual(await change('/confirm', restore), { changed: 1, skipped: 1 });
+  assert.equal(read(file(2)), manual(2));
+  assert.equal((await apply('delete', [id(1)])).changed, 1);
+  assert.equal((await apply('restore')).changed, 1);
+  assert.match(read(fresh.name), /Agora/);
+  await apply('move');
+  const del = await preview('delete', [id(1), fresh.id]);
+  save('_trash/' + file(1), manual(1, { body: 'Alteração posterior' }));
+  assert.deepEqual(await change('/confirm', del), { changed: 1, skipped: 1 });
+  assert.equal((await apply('delete')).changed, 2);
+  assert.equal((await history({ trash: 1 })).total, 1);
+  assert.equal(read('_trash/' + file(4, true)), manual(4));
+  assert.equal(read(file(3, true)), manual(3));
+});
