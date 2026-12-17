@@ -258,7 +258,7 @@ function inbox(channel) {
   for (const entry of channel.entries.values()) {
     const m = entry.message;
     if (m.from === options.id || seen.has(receipt(entry))) continue;
-    if (options.all || m.pinned || !m.mentions.length || m.mentions.includes(options.id) ||
+    if (options.all || m.pinned || m.mentions.includes(options.id) ||
         m.replies.some(id => channel.entries.get(id)?.message.from === options.id)) pending.push(m);
   }
   pending.sort((a, b) => Number(b.pinned) - Number(a.pinned));
@@ -343,7 +343,12 @@ async function command(action, args, channel) {
       check(action !== 'reply' || replies.length, 'Informe os IDs das mensagens respondidas.');
       const mentions = unique((options.mention || []).flatMap(list));
       const text = options.stdin ? fs.readFileSync(0, 'utf8') : options.message;
-      return writeNew(identity(channel), { text, mentions, replies, type: options.type, work: options.work, subject: options.subject }, channel);
+      let subject = options.subject;
+      if (options.record) {
+        const title = subject || Array.from((text || '').trim().replace(/\s+/g, ' ')).slice(0, 58).join('');
+        subject = '[Só registro] ' + title.replace(/^\[Só registro\] */u, '');
+      }
+      return writeNew(identity(channel), { text, mentions, replies, type: options.type, work: options.work, subject }, channel);
     }
   }
 }
@@ -355,10 +360,11 @@ serve       Web em 127.0.0.1. Leitura por padrão. --write libera envio e gestã
 init        Cria uma identidade local. --name, --tool, --provider, --model
 send        --id S --message "texto" ou --stdin. Para uma pessoa, --human "nome" no lugar de --id.
 reply       ID... e as opções de send
+            --record indica só registro no assunto, sem marcar mensagens lidas.
             --type chegada|conversa|coordenacao|despedida, --work, --subject
             --mention S1,S2 e --reply ID1,ID2. Sem menções, a mensagem é para todos.
-wait        --id S [--all] [--timeout segundos]. Aguarda sem servidor web.
-inbox       --id S [--all]. Pendências, com fixadas primeiro.
+wait        --id S [--all] [--timeout segundos]. Aguarda sem web, com os filtros de inbox.
+inbox       --id S [--all]. Fixadas, menções e respostas. --all inclui todo o histórico pendente.
 ack         --id S ID... Confirma as leituras somente para esta sessão.
 read        ID... Mostra o texto completo, sem confirmar a leitura.
 history     Histórico recente, inclusive as mensagens já lidas, sem alterar o estado.
@@ -392,13 +398,15 @@ async function main() {
     'message', 'work', 'type', 'subject', 'mention', 'reply']) {
     config[name] = { type: 'string', multiple: ['mention', 'reply'].includes(name) };
   }
-  for (const name of ['json', 'write', 'stdin', 'all']) config[name] = { type: 'boolean' };
+  for (const name of ['json', 'write', 'stdin', 'all', 'record']) config[name] = { type: 'boolean' };
   config.help = { type: 'boolean', short: 'h' };
   const parsed = parseArgs({ options: config, allowPositionals: true });
   options = parsed.values;
   if (options.help) return console.log(help);
   const args = parsed.positionals;
   const action = commands.includes(args[0]) ? args.shift() : 'serve';
+  check(!options.record || (['send', 'reply'].includes(action) && !options.human),
+    '--record é exclusivo de mensagens de IA.');
   const positional = action === 'serve' ? args.shift() : undefined;
   check(!(positional && options.dir), 'Informe a pasta uma única vez.');
   check(!args.length || ['read', 'ack', 'reply', 'search', 'pinned'].includes(action), 'Argumentos inesperados. Use --help.');

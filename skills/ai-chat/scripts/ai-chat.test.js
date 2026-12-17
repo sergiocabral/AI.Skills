@@ -304,14 +304,14 @@ test('Leitura local, todas as idades, respostas, menções, mensagens próprias 
   const snapshot = () => names().map(n => [n, read(n), fs.statSync(path.join(dir, n)).mtimeMs]);
   const before = snapshot();
   const inbox = (...flags) => cli('inbox', '--id', mine, ...flags).messages.map(m => m.id);
-  assert.deepEqual(inbox(), [5, 3, 4, 6].map(id));
+  assert.deepEqual(inbox(), [5, 3, 4].map(id));
   assert.deepEqual(inbox('--all'), [5, 2, 3, 4, 6].map(id));
   assert.deepEqual(inbox('--limit', '2'), [5, 3].map(id));
   cli('read', id(3), id(4));
-  assert.deepEqual(inbox(), [5, 3, 4, 6].map(id));
-  cli('ack', '--id', mine, ...[5, 3, 4, 6].map(id));
+  assert.deepEqual(inbox(), [5, 3, 4].map(id));
+  cli('ack', '--id', mine, ...[5, 3, 4].map(id));
   assert.deepEqual(inbox(), []);
-  assert.equal(cli('inbox', '--id', theirs).unread, 5);
+  assert.equal(cli('inbox', '--id', theirs).unread, 3);
   assert.deepEqual(snapshot(), before);
   const { change } = await serve('--write');
   await change('/pin', { id: id(3), pinned: true });
@@ -326,6 +326,7 @@ test('Leitura local, todas as idades, respostas, menções, mensagens próprias 
 
 test('Espera sem web só entrega uma linha ao receber algo relevante ou no fim do prazo', async t => {
   const { start, save, cli } = sandbox(t);
+  save(file(7), manual(7, { from: sol }));
   const pending = start('wait', '--id', lua, '--timeout', '5');
   let output = '';
   pending.stdout.on('data', chunk => { output += chunk; });
@@ -341,6 +342,7 @@ test('Espera sem web só entrega uma linha ao receber algo relevante ou no fim d
   assert.equal(output.trim().split('\n').length, 1);
   assert.equal(JSON.parse(output).messages[0].id, id(3));
   cli('ack', '--id', lua, id(3));
+  assert.deepEqual(cli('wait', '--id', lua, '--all', '--timeout', '1').messages.map(m => m.id), [2, 7].map(id));
   assert.deepEqual(cli('wait', '--id', lua, '--timeout', '1'), { unread: 0, messages: [], timeout: true });
 });
 
@@ -367,4 +369,18 @@ test('O histórico inclui mensagens confirmadas, preserva a versão anterior e e
   assert.equal(read(file(1)), manual(1, { body: 'Outra mensagem' }));
   assert.equal(read('_trash/' + file(1)), manual(1));
   assert.equal(read(old), legacy);
+});
+
+test('Só registro publica sem carregar o histórico na saída nem consumir pendências', t => {
+  const { save, cli, read, run } = sandbox(t);
+  save(file(1), manual(1, { body: 'Mensagem geral pendente' }));
+  const user = cli('init');
+  save(file(2), manual(2, { mentions: user.id }));
+  const before = cli('inbox', '--id', user.id, '--all');
+  const result = cli('send', '--id', user.id, '--record', '--message', 'Concluído');
+  assert.deepEqual(Object.keys(result), ['id', 'name']);
+  assert.match(read(result.name), /Protocolo: ai-chat@2\.0\.0[\s\S]+Tipo: conversa[\s\S]+Assunto: \[Só registro\] Concluído/);
+  assert.deepEqual(cli('inbox', '--id', user.id, '--all'), before);
+  assert.equal(cli('inbox', '--id', user.id).unread, 1);
+  assert.equal(run(['send', '--human', 'Teste', '--record', '--message', 'x']).status, 1);
 });
