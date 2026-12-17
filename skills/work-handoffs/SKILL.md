@@ -15,7 +15,7 @@ AUTORIZACOES_ADICIONAIS: nenhuma
 FUSO_HORARIO: padrão
 IDIOMA_PREFERENCIAL: padrão
 PROTOCOLO: work-handoffs
-VERSAO_PROTOCOLO: 1.1.0
+VERSAO_PROTOCOLO: 1.1.1
 ```
 
 # Planejamento e execução por fatias
@@ -99,7 +99,7 @@ PASTA_DA_SERIE/
 
 - Tipo: H00 — visão holística, não executável
 - Série: <identificador>
-- Protocolo: work-handoffs@1.1.0
+- Protocolo: work-handoffs@1.1.1
 - Cópia do protocolo: <link relativo para ./protocol/work-handoffs-1.1.0.md>
 - Revisão do plano: 1
 - Criado em: <data, hora e fuso>
@@ -143,7 +143,7 @@ PASTA_DA_SERIE/
 
 - ID: <HNN>
 - Série e visão holística: <identificador e link para ./README.md>
-- Protocolo: work-handoffs@1.1.0
+- Protocolo: work-handoffs@1.1.1
 - Revisão de H00 adotada: <número>
 - Status: rascunho
 - Responsável: não atribuído
@@ -251,7 +251,7 @@ MODO: <executar ou retomar>
 FATIAS: <IDs autorizados nesta transferência>
 ENTREGA: <limite combinado>
 AUTORIZACOES_ADICIONAIS: <operações e alvos autorizados ou nenhuma>
-PROTOCOLO: work-handoffs@1.1.0
+PROTOCOLO: work-handoffs@1.1.1
 
 Leia o README.md da PASTA_DA_SERIE e a cópia do protocolo indicada nele.
 Confira o estado real e prossiga pelas fatias selecionadas, respeitando
@@ -261,9 +261,9 @@ arquivos e termine com o resultado comprovado ou os impedimentos concretos.
 
 ## Versão e convivência com outros protocolos
 
-- `work-handoffs@1.0.0` é a primeira versão deste protocolo agnóstico; `1.1.0` acrescenta os valores padrão dos parâmetros e a pasta padrão dentro do repositório, sem mudar campos, estados ou moldes. Não equivale às versões de outros protocolos de handoff. Use a cópia arquivada pela série, não uma versão mais recente escolhida silenciosamente.
+- `work-handoffs@1.0.0` é a primeira versão deste protocolo agnóstico; `1.1.0` acrescenta os valores padrão dos parâmetros e a pasta padrão dentro do repositório, sem mudar campos, estados ou moldes. A versão `1.1.1` atualiza a referência ao chat. Não equivale às versões de outros protocolos de handoff. Use a cópia arquivada pela série, não uma versão mais recente escolhida silenciosamente.
 - Versões seguem `MAJOR.MINOR.PATCH`: quebra de campos, estados ou significado aumenta MAJOR; extensão compatível aumenta MINOR; correção editorial sem efeito operacional aumenta PATCH.
 - Migrar uma série ativa exige registrar versão anterior/nova, diferenças, decisão que autoriza a mudança e fatias afetadas; preserve a cópia anterior e o histórico. Versão indisponível ou desconhecida impede interpretar automaticamente ações dependentes dela.
 - A versão do protocolo é distinta da revisão do plano e da revisão do registro. Uma mudança de escopo não exige inventar outra versão do protocolo.
-- Se o canal `inter-session-chat` estiver ativado separadamente, use-o para coordenação com referência à série e à fatia. Decisões e evidências que afetem a execução também entram nos handoffs; o chat não substitui os registros duráveis.
+- Se o canal `ai-chat` estiver ativado separadamente, use-o para coordenação com referência à série e à fatia. Decisões e evidências que afetem a execução também entram nos handoffs; o chat não substitui os registros duráveis.
 - Revisão e brainstorm podem fornecer insumos quando adotados. Seus resultados não aprovam o plano nem ampliam permissões automaticamente.

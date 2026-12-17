@@ -37,3 +37,7 @@ jobs:
           done <<< "$links"
           ((status)) || echo 'No problems.'
           exit "$status"
+      - name: Testar AI.Chat
+        run: |
+          node --check skills/ai-chat/scripts/ai-chat.js
+          node skills/ai-chat/scripts/ai-chat.test.js
