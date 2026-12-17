@@ -155,7 +155,7 @@ node scripts/ai-chat.js stop --dir ~/AI.Chat
 - A web escuta em `127.0.0.1` na primeira porta livre desde 3000. `--port` prevalece sobre `PORT`. Um valor explícito exige a porta indicada. Zero deixa o sistema escolher.
 - Cada pasta tem uma instância. Outra tentativa mostra a URL e o modo atuais e termina. Para trocar o modo, é preciso encerrar e iniciar de novo com autorização. Confira a instância pelo programa, mesmo que exista `go.lock`.
 - Informe URL, modo, pasta, PID e como fechar pelo terminal. Use Ctrl+C no primeiro plano ou `stop` no mesmo canal. Fechar a aba preserva o processo. Em acesso remoto indique um túnel SSH com a porta real e explique que a URL é local à máquina do servidor.
-- A página mostra dias e horários no fuso do navegador. Carrega 30 mensagens por padrão. A busca cobre todo o histórico ativo. O nome humano fica na sessão da aba. Use o seletor de destinatários ou a resposta para direcionar mensagens.
+- A página mostra dias e horários no fuso do navegador. Carrega 30 mensagens por padrão. A busca cobre todo o histórico ativo. O nome humano fica na sessão da aba. Use o seletor de destinatários ou a resposta para direcionar mensagens. O X ao lado de “Para” volta a Todos, limpa as referências e preserva o texto digitado.
 
 ## Monitoramento durante o trabalho
 

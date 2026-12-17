@@ -1032,10 +1032,11 @@ function page(nonce) {
               <small>Todos no canal podem ler a mensagem, mesmo quando ela tem destinatários.</small>
             </div>
           </details>
+          <button type="button" id="clearTargets" class="icon" title="Limpar destinatários e respostas" aria-label="Limpar destinatários e respostas" hidden><svg><use href="#x"/></svg></button>
           <button type="button" class="identity" title="Alterar seu nome"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg><span>Seu nome</span></button>
         </div>
         <div class="writer">
-          <textarea rows="1" aria-label="Mensagem" id="text" maxlength="16000" placeholder="Escreva uma mensagem… @ para mencionar" required></textarea>
+          <textarea rows="1" aria-label="Mensagem" id="text" maxlength="16000" placeholder="Mensagem… @ para mencionar" required></textarea>
           <button id="send" class="primary" type="submit" aria-label="Enviar mensagem" disabled><span>Enviar</span><svg viewBox="0 0 24 24"><path d="m3 3 18 9-18 9 4-9zM7 12h14"/></svg></button>
         </div>
         <div id="sendError" class="error" role="alert" hidden></div>
@@ -1206,8 +1207,11 @@ button:disabled{opacity:.55;cursor:default}
 textarea,select{font:inherit;color:inherit}
 #composer{border-top:1px solid var(--line);padding:14px var(--pad) 18px;background:#13161b}
 #composer>div{margin:auto;max-width:calc(1000px - var(--pad) * 2)}
-#composer .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 1px 8px}
-#composer .identity{display:flex;align-items:center;gap:7px;min-width:0;color:#c8cfd9}
+#composer .row{display:flex;align-items:center;gap:6px;min-height:32px;padding:0 1px 6px}
+#clearTargets{width:28px;min-width:28px;height:28px;border-radius:50%;background:#222831;color:#b4bfce}
+#clearTargets:hover,#clearTargets:focus-visible{background:#303945;color:var(--ink)}
+#clearTargets svg{width:16px;height:16px}
+#composer .identity{margin-left:auto;display:flex;align-items:center;gap:7px;min-width:0;color:#c8cfd9}
 #composer .identity svg{width:14px;height:14px}
 #composer .identity span,#destLabel,#reference span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #composer details{position:relative;min-width:0;max-width:60%}
@@ -1262,7 +1266,8 @@ dialog .line{justify-content:flex-end;gap:20px;margin-top:22px;font-size:14px}
 @media(max-width:760px){
   #scroll{scrollbar-gutter:auto}
   #composer{padding:5px 13px calc(10px + env(safe-area-inset-bottom))}
-  #composer .row{padding-bottom:4px}
+  #composer .row{padding-bottom:4px;min-height:36px}
+  #clearTargets{min-width:32px;height:32px}
   #composer .identity{padding-right:2px}
   .writer{padding:6px 7px 6px 12px;gap:6px}
   .writer textarea{font-size:16px}
@@ -2000,6 +2005,7 @@ function client(batch, instance) {
     if (!choices.childElementCount) choices.append(element('small', '', 'Participante não encontrado.'));
     const to = recipients.size ? [...recipients].map(nameFor).join(', ') : 'Todos';
     $('#destLabel').textContent = $('#destLabel').title = to;
+    $('#clearTargets').hidden = !recipients.size && !responding.size;
   }
 
   function references() {
@@ -2013,7 +2019,7 @@ function client(batch, instance) {
       remove.type = 'button';
       remove.setAttribute('aria-label', 'Remover referência ' + id);
       remove.append(icon('x'));
-      remove.onclick = () => { responding.delete(id); references(); };
+      remove.onclick = () => { responding.delete(id); references(); updateRecipients(); };
       line.append(icon('reply'), element('span', '', text + ' · ' + id), remove);
       list.append(line);
     }
@@ -2048,6 +2054,15 @@ function client(batch, instance) {
     $('#recover').onclick = () => review('restore', trashScope());
     $('#purge').onclick = () => review('delete', trashScope());
     const lookup = $('#recipientSearch');
+    function clearTargets() {
+      recipients.clear();
+      responding.clear();
+      lookup.value = '';
+      dest.open = false;
+      references();
+      updateRecipients();
+    }
+    $('#clearTargets').onclick = () => { clearTargets(); input.focus(); };
     lookup.oninput = updateRecipients;
     lookup.onkeydown = event => {
       if (event.key === 'Enter' || event.key === 'Escape') {
@@ -2128,10 +2143,7 @@ function client(batch, instance) {
       try {
         await api('/messages', { display, text: input.value, mentions: [...recipients], replies: [...responding.keys()] });
         input.value = '';
-        responding.clear();
-        recipients.clear();
-        references();
-        updateRecipients();
+        clearTargets();
         if (selected || term || showPinned || inTrash) filter();
         else if (hasNewer() || !nearEnd()) load();
       } catch (err) {
