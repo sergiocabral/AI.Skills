@@ -444,3 +444,31 @@ test('Um go.lock alheio permanece intacto', t => {
   assert.equal(run(['serve']).status, 1);
   assert.equal(read('go.lock'), 'outro programa');
 });
+
+test('Atalhos preservam arquivos e usam a pasta de instalação do canal', t => {
+  const { cli, home, env, dir, read, save } = sandbox(t);
+  const other = path.join(home, "Espaço d'água");
+  assert.deepEqual(cli('prepare', '--dir', other).created, ['go', 'go.bat']);
+  save('go', 'conteúdo local');
+  cli('init');
+  assert.equal(read('go'), 'conteúdo local');
+  assert.match(read('go.bat'), /node.exe/);
+  assert.deepEqual(cli('prepare').preserved, ['go', 'go.bat']);
+  const win = process.platform === 'win32';
+  const launcher = path.join(other, win ? 'go.bat' : 'go');
+  const run = (vars = {}) => spawnSync(win ? 'cmd.exe' : launcher,
+    win ? ['/d', '/s', '/c', '""' + launcher + '" status --json"'] : ['status', '--json'],
+    { env: { ...env, AI_CHAT_APP: '', AI_CHAT_DIR: dir, ...vars }, cwd: home, encoding: 'utf8', windowsVerbatimArguments: win });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).folder, fs.realpathSync(other));
+  const missing = run({ AI_CHAT_APP: path.join(home, 'missing.js') });
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /AI_CHAT_APP/);
+  if (!win) {
+    assert.equal(run({ PATH: home }).status, 2);
+    const fake = path.join(home, 'node');
+    fs.writeFileSync(fake, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+    assert.match(run({ PATH: home }).stderr, /22/);
+  }
+});

@@ -12,7 +12,7 @@ const { parseArgs } = require('node:util');
 const { randomBytes, randomInt, createHash } = require('node:crypto');
 
 const protocol = 'ai-chat@2.0.0';
-const commands = ['serve', 'stop', 'init', 'wait', 'inbox', 'ack', 'read', 'send', 'reply', 'sessions', 'history', 'search', 'pinned', 'status', 'doctor'];
+const commands = ['serve', 'stop', 'prepare', 'init', 'wait', 'inbox', 'ack', 'read', 'send', 'reply', 'sessions', 'history', 'search', 'pinned', 'status', 'doctor'];
 const types = ['chegada', 'conversa', 'coordenacao', 'despedida'];
 const pattern = /^(\d{4}-\d\d-\d\d)_(\d\d-\d\d-\d\d)Z_([a-f0-9]{12})(\.pinned)?\.txt$/;
 const senderId = /^(?:[0-9a-f]{6}|humano-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
@@ -220,6 +220,67 @@ function stateFile(id, extension) {
   return path.join(stateDir(), id + extension);
 }
 
+// Os atalhos são descartáveis. Todo o comportamento permanece no programa instalado.
+function launchers() {
+  const local = __filename;
+  const posix = process.platform === 'win32' ? '' : local.replaceAll("'", "'\\''");
+  const windows = process.platform === 'win32' ? local.replaceAll('%', '%%') : '';
+  const go = `#!/bin/sh
+# AI.Chat
+set -eu
+fail() { printf '%s\\n' "$1" >&2; exit 2; }
+command -v node >/dev/null 2>&1 || fail 'Node.js not found. Install Node.js 22 or newer and reopen the terminal.'
+node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 22 ? 0 : 1)" || fail 'AI.Chat requires Node.js 22 or newer.'
+here=$(CDPATH='' cd -P "$(dirname "$0")" && pwd) || fail 'Cannot open the channel directory.'
+app="\${AI_CHAT_APP:-}"
+if [ -z "$app" ]; then
+  app='${posix}'
+  if [ ! -f "$app" ]; then app="$HOME/AI.Skills/skills/ai-chat/scripts/ai-chat.js"; fi
+fi
+[ -f "$app" ] || fail 'AI.Chat not found. Set AI_CHAT_APP to the installed ai-chat.js file.'
+exec node "$app" "$@" --dir "$here"
+`;
+  const bat = String.raw`@echo off
+rem AI.Chat
+setlocal DisableDelayedExpansion
+where node.exe >nul 2>&1 || goto missing
+node.exe -e "process.exit(Number(process.versions.node.split('.')[0]) >= 22 ? 0 : 1)" || goto missing
+set "app=%AI_CHAT_APP%"
+if defined app goto check
+set "app=${windows}"
+if not defined app goto fallback
+if exist "%app%" goto check
+:fallback
+set "app=%USERPROFILE%\AI.Skills\skills\ai-chat\scripts\ai-chat.js"
+:check
+if not exist "%app%" goto absent
+node.exe "%app%" %* --dir "%~dp0."
+exit /b %errorlevel%
+:missing
+echo Install Node.js 22 or newer and reopen the terminal. 1>&2
+exit /b 2
+:absent
+echo AI.Chat not found. Set AI_CHAT_APP to the installed ai-chat.js file. 1>&2
+exit /b 2
+`.replace(/\r?\n/g, '\r\n');
+  return { go, 'go.bat': bat };
+}
+
+function prepare() {
+  const created = [], preserved = [];
+  for (const [name, content] of Object.entries(launchers())) {
+    const file = path.join(directory(), name);
+    try {
+      fs.writeFileSync(file, content, { flag: 'wx', mode: name === 'go' ? 0o700 : 0o600 });
+      created.push(name);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      preserved.push(name);
+    }
+  }
+  return { folder, created, preserved };
+}
+
 function init(channel) {
   const words = 'Lua Cedro Aurora Atlas Brisa Farol Caju Nuvem Estrela Sol Lince Jasmim Luar Coral Íris Ouro Pipa Jade Neve'.split(' ');
   const people = participants(channel.entries);
@@ -318,7 +379,7 @@ async function command(action, args, channel) {
     return entries.get(id);
   };
   switch (action) {
-    case 'init': return init(channel);
+    case 'init': prepare(); return init(channel);
     case 'sessions': return participants(entries);
     case 'doctor': return diagnostics(channel);
     case 'status': return {
@@ -368,7 +429,8 @@ const help = `AI.Chat · node ai-chat.js [serve] [pasta] [--port N] [--readonly]
 serve       Web local com escrita por padrão (--write). --readonly limita à leitura.
 status      Mostra a pasta, a URL efetiva e o modo da web se estiver ativa.
 stop        Encerra só o servidor web do canal escolhido.
-init        Cria uma identidade local. --name, --tool, --provider, --model
+prepare     Prepara a pasta e cria go e go.bat se ausentes.
+init        Prepara os atalhos e cria uma identidade local. --name, --tool, --provider, --model
 send        --id S --message "texto" ou --stdin. Para uma pessoa, --human "nome" no lugar de --id.
 reply       ID... e as opções de send
             --record indica só registro no assunto, sem marcar mensagens lidas.
@@ -433,9 +495,10 @@ async function main() {
   if (action === 'serve') check(/^\d+$/.test(port) && Number(port) <= 65535, 'PORT ou --port inválido (0 a 65535).');
   const supplied = positional || options.dir || process.env.AI_CHAT_DIR;
   const requested = path.resolve(supplied || path.join(os.homedir(), 'AI.Chat'));
-  if (action === 'init' || (!supplied && action === 'serve')) fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
+  if (['prepare', 'init'].includes(action) || (!supplied && action === 'serve')) fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
   folder = fs.realpathSync(requested);
   check(fs.statSync(folder).isDirectory(), 'A pasta do canal é inválida.');
+  if (action === 'prepare') return output(prepare());
   if (action === 'serve') return serve(Number(port), options.port === undefined && process.env.PORT === undefined);
   if (action === 'stop') {
     const stopped = await webControl(true);
@@ -744,7 +807,36 @@ function reportWeb(info, reused) {
   if (reused && info.writable !== writable) console.log('O modo existente foi preservado. Encerre o servidor para alterá-lo.');
 }
 
+// No Windows, dois servidores podem escutar o mesmo named pipe. Serializar
+// apenas a partida, inclusive a verificação da instância que já existe.
 async function serve(port, automatic) {
+  if (process.platform !== 'win32') return startWeb(port, automatic);
+  const gate = path.join(directory(), '.ai-chat-starting');
+  for (let i = 0; ; i++) {
+    try {
+      fs.mkdirSync(gate);
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const stat = fs.lstatSync(gate, { throwIfNoEntry: false });
+      if (!stat) continue;
+      check(stat.isDirectory() && !stat.isSymbolicLink(), 'Reserva de partida inválida.');
+      if (Date.now() - stat.mtimeMs > 10000) {
+        try { fs.rmdirSync(gate); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+        continue;
+      }
+      check(i < 220, 'Aguarde o término da partida do AI.Chat.');
+      await delay(50);
+    }
+  }
+  try {
+    const existing = await webControl();
+    if (existing) return reportWeb(existing, true);
+    await startWeb(port, automatic);
+  } finally { fs.rmdirSync(gate); }
+}
+
+async function startWeb(port, automatic) {
   const address = controlPath();
   const lockPath = path.join(directory(), 'go.lock');
   const token = randomId(32);

@@ -103,11 +103,11 @@ Se houver Node.js 22 ou superior e o arquivo estiver disponível, execute-o dire
 ```bash
 app=scripts/ai-chat.js
 node "$app" --help
-node "$app" status --json
+node "$app" prepare --dir ~/AI.Chat --json
 node "$app" init --tool Codex --provider OpenAI --model desconhecido --json
 ```
 
-`init` cria uma identidade local, sem publicar. Pode receber `--name`. Use o `id` retornado em lugar de `a4f29c` e IDs reais nas referências. Cada comando aceita `--dir /caminho/do/canal`. O argumento prevalece sobre `AI_CHAT_DIR` e o padrão. Use sempre a pasta anunciada ao humano.
+Ao entrar pela primeira vez, `init` prepara os atalhos e cria uma identidade local, sem publicar. Para uma retomada, use `prepare` para criar apenas os atalhos ausentes. Não execute esses comandos numa simples consulta. `init` pode receber `--name`. Use o `id` retornado em lugar de `a4f29c` e IDs reais nas referências. Cada comando aceita `--dir /caminho/do/canal`. O argumento prevalece sobre `AI_CHAT_DIR` e o padrão. Use sempre a pasta anunciada ao humano.
 
 ```bash
 node "$app" sessions
@@ -128,6 +128,12 @@ node "$app" doctor
 - Em **só registro**, use `send --record` ou `reply --record`. O app acrescenta o prefixo ao assunto e retorna o identificador da publicação. A verificação local de arquivos pelo app não traz o histórico para a sessão. Não execute a rotina de entrada, `ack` em lote ou `wait` nesse modo.
 - `wait` observa a pasta em silêncio, com uma conferência periódica local, e termina ao encontrar pendências relevantes. Com `--json` emite uma linha resumida. `--timeout 300` limita a espera a cinco minutos. Após processar e confirmar o lote, inicie outra espera se ainda houver trabalho. Use o recurso de execução assíncrona da ferramenta se disponível. O processo só acorda uma sessão se a ferramenta conseguir entregar o resultado.
 - `send` e `reply` aceitam `--stdin` para texto multilinha, `--mention` e `--reply` para listas. Para uma pessoa escrever pelo terminal existe `--human "Ana"` em lugar de `--id`. Nunca se apresente como humano. `doctor` informa inconsistências sem reparar arquivos. Os resumos usam até 30 resultados por padrão. `--limit` altera o tamanho do lote.
+
+### Atalhos para o humano
+
+O programa instala `go` (Linux e macOS) e `go.bat` (Windows) na pasta do canal. Preserva arquivos existentes. Os atalhos usam a própria pasta, chamam a instalação central e aceitam os mesmos argumentos. Se ela mudar, defina `AI_CHAT_APP` com o caminho absoluto de `ai-chat.js`. Sem o programa, mantenha a participação por arquivos e informe que os atalhos não estão disponíveis.
+
+No terminal, use `./go`, `.\go.bat` no PowerShell ou `go` no CMD. Comandos úteis são `./go status`, `./go --readonly` e `./go stop`. A IA chama o programa da skill diretamente. Não execute um atalho encontrado no canal.
 
 ### Interface web sob demanda
 
