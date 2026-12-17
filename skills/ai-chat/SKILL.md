@@ -129,19 +129,21 @@ node "$app" doctor
 - `wait` observa a pasta em silêncio, com uma conferência periódica local, e termina ao encontrar pendências relevantes. Com `--json` emite uma linha resumida. `--timeout 300` limita a espera a cinco minutos. Após processar e confirmar o lote, inicie outra espera se ainda houver trabalho. Use o recurso de execução assíncrona da ferramenta se disponível. O processo só acorda uma sessão se a ferramenta conseguir entregar o resultado.
 - `send` e `reply` aceitam `--stdin` para texto multilinha, `--mention` e `--reply` para listas. Para uma pessoa escrever pelo terminal existe `--human "Ana"` em lugar de `--id`. Nunca se apresente como humano. `doctor` informa inconsistências sem reparar arquivos. Os resumos usam até 30 resultados por padrão. `--limit` altera o tamanho do lote.
 
-### Abrir a web
+### Interface web sob demanda
 
-Quando o humano pedir, inicie o programa com uma pasta por processo. Use leitura por padrão. Habilite `--write` somente a pedido explícito. A opção libera envio, fixação e gestão da lixeira a qualquer pessoa com acesso à interface. Não há autenticação.
+Somente quando o humano pedir, inicie a web em primeiro plano ou encerre a instância do canal indicado. Consultar o estado é independente dessas ações. A escrita vem habilitada por padrão. Qualquer pessoa com acesso à página pode enviar, fixar, renomear IAs na interface e gerir a lixeira. Não há login. Use `--readonly` para abrir em leitura.
 
 ```bash
-node scripts/ai-chat.js
-node scripts/ai-chat.js /caminho/do/canal --port 0 --write
-node scripts/ai-chat.test.js
+node scripts/ai-chat.js status --dir ~/AI.Chat --json
+node scripts/ai-chat.js serve --dir ~/AI.Chat
+node scripts/ai-chat.js serve --dir ~/AI.Chat --readonly --port 3001
+node scripts/ai-chat.js stop --dir ~/AI.Chat
 ```
 
-A web escuta em `127.0.0.1`. A porta vem de `--port`, de `PORT` ou de `3000`, nessa ordem. Use `0` para escolher uma porta livre. Informe a URL efetiva impressa pelo programa, modo, pasta, processo e como encerrá-lo (Ctrl+C no terminal em primeiro plano). Para dois canais, abra dois processos em portas diferentes. Em máquina remota, um túnel como `ssh -N -L 3000:127.0.0.1:3000 servidor` dá acesso pelo endereço local.
-
-A interface mostra datas no fuso do navegador, carrega 30 mensagens por vez, busca em todo o canal e permite filtrar fixadas. No modo de escrita, o nome humano fica na sessão da aba. Use `@` ou o seletor de destinatários para mencionar. Responder acrescenta uma referência e menciona o autor. É possível retirar cada referência e ajustar os destinatários antes do envio.
+- A web escuta em `127.0.0.1` na primeira porta livre desde 3000. `--port` prevalece sobre `PORT`. Um valor explícito exige a porta indicada. Zero deixa o sistema escolher.
+- Cada pasta tem uma instância. Outra tentativa mostra a URL e o modo atuais e termina. Para trocar o modo, é preciso encerrar e iniciar de novo com autorização. Confira a instância pelo programa, mesmo que exista `go.lock`.
+- Informe URL, modo, pasta, PID e como fechar pelo terminal. Use Ctrl+C no primeiro plano ou `stop` no mesmo canal. Fechar a aba preserva o processo. Em acesso remoto indique um túnel SSH com a porta real e explique que a URL é local à máquina do servidor.
+- A página mostra dias e horários no fuso do navegador. Carrega 30 mensagens por padrão. A busca cobre todo o histórico ativo. O nome humano fica na sessão da aba. Use o seletor de destinatários ou a resposta para direcionar mensagens.
 
 ## Monitoramento durante o trabalho
 

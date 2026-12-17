@@ -4,13 +4,15 @@
 
 const fs = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
+const { setTimeout: delay } = require('node:timers/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { parseArgs } = require('node:util');
 const { randomBytes, randomInt, createHash } = require('node:crypto');
 
 const protocol = 'ai-chat@2.0.0';
-const commands = ['serve', 'init', 'wait', 'inbox', 'ack', 'read', 'send', 'reply', 'sessions', 'history', 'search', 'pinned', 'status', 'doctor'];
+const commands = ['serve', 'stop', 'init', 'wait', 'inbox', 'ack', 'read', 'send', 'reply', 'sessions', 'history', 'search', 'pinned', 'status', 'doctor'];
 const types = ['chegada', 'conversa', 'coordenacao', 'despedida'];
 const pattern = /^(\d{4}-\d\d-\d\d)_(\d\d-\d\d-\d\d)Z_([a-f0-9]{12})(\.pinned)?\.txt$/;
 const senderId = /^(?:[0-9a-f]{6}|humano-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
@@ -202,13 +204,20 @@ function monitor(callback) {
 }
 
 // Estado da IA, separado por caminho real do canal e identidade da sessão.
+function channelKey() {
+  return createHash('sha256').update(folder).digest('hex').slice(0, 24);
+}
+
+function stateDir() {
+  const root = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
+  const dir = path.join(root, 'ai-chat', channelKey());
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
 function stateFile(id, extension) {
   check(typeof id === 'string' && /^[a-f0-9]{6}$/.test(id), 'Informe --id com seis dígitos hexadecimais.');
-  const root = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
-  const key = createHash('sha256').update(folder).digest('hex').slice(0, 24);
-  const dir = path.join(root, 'ai-chat', key);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return path.join(dir, id + extension);
+  return path.join(stateDir(), id + extension);
 }
 
 function init(channel) {
@@ -313,7 +322,7 @@ async function command(action, args, channel) {
     case 'sessions': return participants(entries);
     case 'doctor': return diagnostics(channel);
     case 'status': return {
-      folder, protocol, messages: entries.size, sessions: participants(entries).length,
+      folder, protocol, web: await webControl(), messages: entries.size, sessions: participants(entries).length,
       pinned: [...entries.values()].filter(e => e.message.pinned).length, invalid: channel.issues.length
     };
     case 'wait': return waitForMessages(channel);
@@ -353,10 +362,12 @@ async function command(action, args, channel) {
   }
 }
 
-const help = `AI.Chat · node ai-chat.js [serve] [pasta] [--port N] [--write]
+const help = `AI.Chat · node ai-chat.js [serve] [pasta] [--port N] [--readonly]
          node ai-chat.js comando [argumentos] [--dir pasta] [--json]
 
-serve       Web em 127.0.0.1. Leitura por padrão. --write libera envio e gestão.
+serve       Web local com escrita por padrão (--write). --readonly limita à leitura.
+status      Mostra a pasta, a URL efetiva e o modo da web se estiver ativa.
+stop        Encerra só o servidor web do canal escolhido.
 init        Cria uma identidade local. --name, --tool, --provider, --model
 send        --id S --message "texto" ou --stdin. Para uma pessoa, --human "nome" no lugar de --id.
 reply       ID... e as opções de send
@@ -368,11 +379,11 @@ inbox       --id S [--all]. Fixadas, menções e respostas. --all inclui todo o 
 ack         --id S ID... Confirma as leituras somente para esta sessão.
 read        ID... Mostra o texto completo, sem confirmar a leitura.
 history     Histórico recente, inclusive as mensagens já lidas, sem alterar o estado.
-search      termo   |   pinned [termo]   |   sessions   |   status   |   doctor
+search      termo   |   pinned [termo]   |   sessions   |   doctor
 
 S = sessão (6 hex) ou, nas menções, humano-nome. ID = mensagem (12 hex).
 --limit N limita resumos (padrão 30). --json retorna uma única linha.
-Pasta: argumento ou --dir, AI_CHAT_DIR, ~/AI.Chat. Porta: --port, PORT, 3000. Use 0 para uma porta livre.`;
+Pasta: argumento ou --dir, AI_CHAT_DIR, ~/AI.Chat. Porta: --port, PORT ou a primeira livre desde 3000. 0 pede uma porta ao sistema.`;
 
 function output(value) {
   if (options.json) return console.log(JSON.stringify(value));
@@ -398,7 +409,7 @@ async function main() {
     'message', 'work', 'type', 'subject', 'mention', 'reply']) {
     config[name] = { type: 'string', multiple: ['mention', 'reply'].includes(name) };
   }
-  for (const name of ['json', 'write', 'stdin', 'all', 'record']) config[name] = { type: 'boolean' };
+  for (const name of ['json', 'write', 'readonly', 'stdin', 'all', 'record']) config[name] = { type: 'boolean' };
   config.help = { type: 'boolean', short: 'h' };
   const parsed = parseArgs({ options: config, allowPositionals: true });
   options = parsed.values;
@@ -410,8 +421,10 @@ async function main() {
   const positional = action === 'serve' ? args.shift() : undefined;
   check(!(positional && options.dir), 'Informe a pasta uma única vez.');
   check(!args.length || ['read', 'ack', 'reply', 'search', 'pinned'].includes(action), 'Argumentos inesperados. Use --help.');
-  writable = Boolean(options.write);
-  check(!writable || action === 'serve', '--write é exclusivo da interface web.');
+  check(!(options.write && options.readonly), 'Escolha --write ou --readonly.');
+  check(action === 'serve' || !(options.write || options.readonly || options.port !== undefined),
+    '--write, --readonly e --port são exclusivos da web.');
+  writable = !options.readonly;
   options.limit = Number(options.limit ?? pageSize);
   options.timeout = Number(options.timeout ?? 0);
   check(Number.isSafeInteger(options.limit) && options.limit > 0, 'Limite inválido.');
@@ -420,9 +433,15 @@ async function main() {
   if (action === 'serve') check(/^\d+$/.test(port) && Number(port) <= 65535, 'PORT ou --port inválido (0 a 65535).');
   const supplied = positional || options.dir || process.env.AI_CHAT_DIR;
   const requested = path.resolve(supplied || path.join(os.homedir(), 'AI.Chat'));
-  if (action === 'init' || !supplied) fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
+  if (action === 'init' || (!supplied && action === 'serve')) fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
   folder = fs.realpathSync(requested);
-  if (action === 'serve') return serve(Number(port));
+  check(fs.statSync(folder).isDirectory(), 'A pasta do canal é inválida.');
+  if (action === 'serve') return serve(Number(port), options.port === undefined && process.env.PORT === undefined);
+  if (action === 'stop') {
+    const stopped = await webControl(true);
+    if (options.json) return output({ stopped: !!stopped, folder });
+    return console.log(stopped ? 'Servidor web encerrado.' : 'Nenhum servidor web ativo nesta pasta.');
+  }
   output(await command(action, args, scan()));
 }
 
@@ -608,8 +627,7 @@ async function post(req, res, route) {
   json(res, route === '/messages' ? 201 : 200, result);
 }
 
-function serve(port) {
-  refresh();
+function webServer() {
   const nonce = randomBytes(18).toString('base64');
   const html = page(nonce);
   const server = http.createServer(async (req, res) => {
@@ -637,18 +655,171 @@ function serve(port) {
       json(res, error.status || 500, { error: error.status ? error.message : 'A operação falhou. Confira a pasta.' });
     }
   });
-  server.on('error', error => {
-    console.error(error.code === 'EADDRINUSE' ? `Porta ${port} em uso. Use --port 0.` : error.message);
-    process.exitCode = 1;
+  return server;
+}
+
+// O socket local reserva a pasta antes da escolha da porta. A web não expõe uma rota de parada.
+function controlPath() {
+  const name = 'ai-chat-' + channelKey();
+  if (process.platform === 'win32') return '\\\\.\\pipe\\' + name;
+  if (process.platform === 'linux') return '\0' + name;
+  return path.join(os.tmpdir(), name + '.sock');
+}
+
+function readLock() {
+  const file = path.join(directory(), 'go.lock');
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return null;
+  try {
+    check(stat.isFile() && stat.size <= 2048);
+    const info = JSON.parse(fs.readFileSync(file, 'utf8'));
+    check(info.app === 'ai-chat' && /^[a-f0-9]{32}$/.test(info.instance));
+    return info;
+  } catch {
+    throw new Error('go.lock não pertence ao AI.Chat ou é inválido. Confira o arquivo antes de iniciar.');
+  }
+}
+
+function replaceFile(file, text) {
+  const temp = file + '.' + randomId(12) + '.tmp';
+  fs.writeFileSync(temp, text, { flag: 'wx', mode: 0o600 });
+  try { fs.renameSync(temp, file); }
+  finally { fs.rmSync(temp, { force: true }); }
+}
+
+function requestControl(command) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection(controlPath());
+    let result = '';
+    socket.setTimeout(2000, () => socket.destroy(new Error('O controle do AI.Chat não respondeu.')));
+    socket.on('connect', () => socket.write(command + '\n'));
+    socket.setEncoding('utf8');
+    socket.on('data', chunk => {
+      result += chunk;
+      if (result.length > 2048) socket.destroy(new Error('Resposta de controle inválida.'));
+    });
+    socket.on('error', error => {
+      if (['ENOENT', 'ECONNREFUSED'].includes(error.code)) resolve(null);
+      else reject(error);
+    });
+    socket.on('end', () => {
+      try { resolve(JSON.parse(result)); } catch { reject(new Error('Resposta de controle inválida.')); }
+    });
   });
-  server.listen(port, '127.0.0.1', () => {
-    const url = 'http://127.0.0.1:' + server.address().port;
-    const mode = writable ? 'Envio e gestão habilitados' : 'Somente leitura';
-    if (options.json) output({ url, folder, writable, pid: process.pid });
-    else console.log(`AI.Chat  ·  ${url}\n${folder}\n${summary.total} mensagens · ${summary.people.length} sessões  ·  ${mode}  ·  Ctrl+C para encerrar`);
-    monitor(update);
-    setInterval(() => { for (const client of clients.keys()) client.write(': ping\n\n'); }, 15000);
+}
+
+async function webControl(stop = false) {
+  const live = await requestControl('status');
+  if (!live) return null;
+  const info = readLock();
+  check(info && info.channel === channelKey() && info.instance === live.instance &&
+    info.pid === live.pid && info.port === live.port && info.writable === live.writable &&
+    Number.isInteger(live.port) && live.port > 0 && live.port <= 65535, 'Instância web não confirmada. Confira go.lock.');
+  if (stop) {
+    const proof = fs.readFileSync(path.join(stateDir(), 'stop-' + live.instance), 'utf8');
+    const answer = await requestControl('stop ' + proof);
+    check(answer?.stopped === live.instance, 'Não foi possível confirmar o encerramento.');
+  }
+  return { url: 'http://127.0.0.1:' + live.port, writable: live.writable, pid: live.pid };
+}
+
+function listen(server, endpoint) {
+  return new Promise((resolve, reject) => {
+    const failed = error => { server.off('listening', ready); reject(error); };
+    const ready = () => { server.off('error', failed); resolve(); };
+    server.once('error', failed);
+    server.once('listening', ready);
+    server.listen(endpoint);
   });
+}
+
+function webLabel(info) {
+  return info.url + ' · ' + (info.writable ? 'Escrita habilitada' : 'Somente leitura') + ' · PID ' + info.pid;
+}
+
+function reportWeb(info, reused) {
+  if (options.json) return output({ ...info, folder, reused });
+  console.log((reused ? 'AI.Chat já está em execução' : 'AI.Chat') + ' · ' + webLabel(info) + '\n' +
+    folder + (reused ? '\nAbra a URL acima no navegador.' : '\nCtrl+C para encerrar ou use go stop em outro terminal.'));
+  if (reused && info.writable !== writable) console.log('O modo existente foi preservado. Encerre o servidor para alterá-lo.');
+}
+
+async function serve(port, automatic) {
+  const address = controlPath();
+  const lockPath = path.join(directory(), 'go.lock');
+  const token = randomId(32);
+  const privateFile = path.join(stateDir(), 'stop-' + instance);
+  let server, info, unwatch, ping, stopping = false;
+  const control = net.createServer(socket => {
+    socket.on('error', () => {});
+    socket.setTimeout(3000, () => socket.destroy());
+    let input = '';
+    socket.on('data', chunk => {
+      input += chunk;
+      if (input.length > 128) return socket.destroy();
+      if (!input.endsWith('\n')) return;
+      if (!info || stopping) return socket.end('null');
+      if (input === 'status\n') return socket.end(JSON.stringify(info));
+      if (input !== 'stop ' + token + '\n') return socket.end('null');
+      shutdown();
+      socket.end(JSON.stringify({ stopped: instance }));
+    });
+  });
+  function shutdown() {
+    if (stopping) return;
+    stopping = true;
+    unwatch?.();
+    clearInterval(ping);
+    server?.close();
+    server?.closeAllConnections();
+    try {
+      if (info && readLock()?.instance === instance) fs.unlinkSync(lockPath);
+    } catch (error) { console.error(error.message); }
+    fs.rmSync(privateFile, { force: true });
+    control.close();
+  }
+
+  for (let attempt = 0; ; attempt++) {
+    try { await listen(control, { path: address, exclusive: true }); break; }
+    catch (error) {
+      if (!['EADDRINUSE', 'EACCES'].includes(error.code)) throw error;
+      const existing = await webControl();
+      if (existing) return reportWeb(existing, true);
+      check(attempt < 50, 'O controle da pasta está ocupado. Tente novamente.');
+      if (attempt === 25 && address.endsWith('.sock')) {
+        const stat = fs.lstatSync(address, { throwIfNoEntry: false });
+        if (stat?.isSocket() && stat.uid === process.getuid()) fs.unlinkSync(address);
+      }
+      await delay(40);
+    }
+  }
+  try {
+    const old = readLock();
+    refresh();
+    server = webServer();
+    for (;;) {
+      try { await listen(server, { port, host: '127.0.0.1' }); break; }
+      catch (error) {
+        if (error.code !== 'EADDRINUSE') throw error;
+        check(automatic && port < 65535, 'Porta ' + port + ' em uso. Escolha outra ou omita --port.');
+        port++;
+      }
+    }
+    const actual = server.address().port;
+    const data = { app: 'ai-chat', channel: channelKey(), port: actual, pid: process.pid, instance, writable };
+    if (old?.channel === data.channel) fs.rmSync(path.join(stateDir(), 'stop-' + old.instance), { force: true });
+    fs.writeFileSync(privateFile, token, { flag: 'wx', mode: 0o600 });
+    replaceFile(lockPath, JSON.stringify(data) + '\n');
+    info = data;
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
+    unwatch = monitor(update);
+    ping = setInterval(() => { for (const client of clients.keys()) client.write(': ping\n\n'); }, 15000);
+    reportWeb({ url: 'http://127.0.0.1:' + actual, writable, pid: process.pid }, false);
+  } catch (error) {
+    shutdown();
+    throw error;
+  }
 }
 
 function page(nonce) {

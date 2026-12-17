@@ -37,7 +37,7 @@ function sandbox(t) {
     PORT: '0', AI_CHAT_DIR: '', TZ: 'Pacific/Honolulu' };
   const save = (name, text) => fs.writeFileSync(path.join(dir, name), text);
   const read = name => fs.readFileSync(path.join(dir, name), 'utf8');
-  const names = () => fs.readdirSync(dir).sort();
+  const names = () => fs.readdirSync(dir).filter(n => !['go.lock', 'go', 'go.bat'].includes(n)).sort();
   const children = [];
   const abort = new AbortController();
   t.after(async () => {
@@ -109,13 +109,13 @@ function sandbox(t) {
   return { home, dir, env, read, save, names, start, run, cli, serve };
 }
 
-test('Ajuda, opções inválidas e proteção contra escrita por padrão', async t => {
+test('Ajuda, opções inválidas e proteção no modo de leitura', async t => {
   const { run, serve, names } = sandbox(t);
   assert.match(run(['--help']).stdout, /--write/);
-  for (const args of [['--writ'], ['--port', '65536'], ['--port', 'abc'], [app], ['init', '--write']]) {
+  for (const args of [['--writ'], ['--port', '65536'], ['--port', 'abc'], [app], ['init', '--write'], ['--readonly', '--write']]) {
     assert.equal(run(args).status, 1, args.join(' '));
   }
-  const { get, post, history } = await serve();
+  const { get, post, history } = await serve('--readonly');
   for (const route of ['/messages', '/pin', '/preview', '/restore', '/confirm']) {
     assert.equal((await post(route, {})).status, 405);
   }
@@ -383,4 +383,64 @@ test('Só registro publica sem carregar o histórico na saída nem consumir pend
   assert.deepEqual(cli('inbox', '--id', user.id, '--all'), before);
   assert.equal(cli('inbox', '--id', user.id).unread, 1);
   assert.equal(run(['send', '--human', 'Teste', '--record', '--message', 'x']).status, 1);
+});
+
+test('Disputa simultânea, modo persistente, status e parada pelo canal local', async t => {
+  const { start, dir, cli, run, read, save } = sandbox(t);
+  const startWeb = async () => {
+    const child = start('serve');
+    const [chunk] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(6000) });
+    return { child, ...JSON.parse(chunk) };
+  };
+  const results = await Promise.all([startWeb(), startWeb(), startWeb()]);
+  const active = results.find(r => !r.reused);
+  assert.equal(results.filter(r => r.reused).length, 2);
+  assert.ok(active.writable);
+  assert.equal(new Set(results.map(v => v.url)).size, 1);
+  assert.equal(cli('status').web.url, active.url);
+  assert.equal(cli('serve', '--readonly').writable, true);
+  assert.equal((await fetch(active.url + '/stop', { method: 'POST' })).status, 405);
+  const original = read('go.lock');
+  save('go.lock', JSON.stringify({ ...JSON.parse(original), pid: process.pid }));
+  assert.equal(run(['stop']).status, 1);
+  assert.equal((await fetch(active.url)).status, 200);
+  save('go.lock', original);
+  const closed = once(active.child, 'exit');
+  assert.equal(cli('stop').stopped, true);
+  await closed;
+  assert.equal(fs.existsSync(path.join(dir, 'go.lock')), false);
+  assert.equal(cli('status').web, null);
+  assert.equal(cli('stop').stopped, false);
+});
+
+test('Porta em uso, retomada após queda e isolamento entre canais', async t => {
+  const { home, dir, env, cli, start, run, serve } = sandbox(t);
+  const other = path.join(home, 'Segunda pasta');
+  fs.mkdirSync(other);
+  delete env.PORT;
+  const child = start(dir);
+  const [chunk] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(5000) });
+  const first = JSON.parse(chunk);
+  const port = Number(new URL(first.url).port);
+  assert.ok(port >= 3000);
+  assert.equal(run([other, '--port', String(port)]).status, 1);
+  const b = await serve(other, '--readonly');
+  assert.ok(Number(new URL(b.url).port) > port);
+  const closed = once(child, 'exit');
+  child.kill('SIGKILL');
+  await closed;
+  assert.equal(cli('status').web, null);
+  assert.ok(fs.existsSync(path.join(dir, 'go.lock')));
+  const restarted = await serve(dir);
+  assert.equal(restarted.url, first.url);
+  assert.equal(cli('stop').stopped, true);
+  assert.equal(cli('status', '--dir', other).web.writable, false);
+  assert.equal((await b.get('/')).status, 200);
+});
+
+test('Um go.lock alheio permanece intacto', t => {
+  const { run, read, save } = sandbox(t);
+  save('go.lock', 'outro programa');
+  assert.equal(run(['serve']).status, 1);
+  assert.equal(read('go.lock'), 'outro programa');
 });
