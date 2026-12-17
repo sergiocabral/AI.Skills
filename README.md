@@ -4,7 +4,7 @@ Skills de uso geral para sessões de IA. Cada skill é um procedimento escrito e
 
 ## Skills
 
-- [inter-session-chat](./skills/inter-session-chat/SKILL.md): canal de mensagens em arquivos para sessões que trabalham ao mesmo tempo conversarem e coordenarem recursos, validações e a ordem de integração.
+- [ai-chat](./skills/ai-chat/SKILL.md) permite que pessoas e sessões de IA conversem e coordenem recursos, validações e integrações por arquivos de texto.
 - [work-handoffs](./skills/work-handoffs/SKILL.md): planejamento e execução por fatias, numa pasta com a visão geral, as fatias, as evidências e o ponto de retomada entre sessões.
 - [work-review](./skills/work-review/SKILL.md): revisão dialogada, em que uma sessão revisora e uma implementadora discutem achados, confirmam um plano e verificam o resultado.
 - [idea-discussion](./skills/idea-discussion/SKILL.md): discussão de ideias por turnos, com rodadas limitadas, divergências preservadas e uma síntese final.
@@ -23,21 +23,36 @@ Cada skill começa por um bloco de parâmetros. Vale o que o humano indicar, no 
 
 ## Onde cada skill grava
 
-Sem pasta indicada, a skill grava dentro do repositório em que foi pedida:
+O chat compartilha uma pasta pessoal entre projetos. As outras skills usam o repositório em que foram pedidas.
 
 | Skill | Pasta padrão | Versionada |
 |---|---|---|
-| `inter-session-chat` | `_ai`, dentro da pasta comum do Git | Não |
+| `ai-chat` | `~/AI.Chat`, na pasta pessoal do usuário | Não |
 | `work-handoffs` | `docs/work-records/work-handoffs/AAAA-MM-DD-HHMM-assunto/` | Sim |
 | `work-review` | `docs/work-records/work-review/AAAA-MM-DD-HHMM-assunto/` | Sim |
 | `idea-discussion` | `docs/work-records/idea-discussion/AAAA-MM-DD-HHMM-assunto/` | Sim |
 
 Com uma pasta indicada pelo humano, dentro ou fora de um repositório, a skill usa essa pasta e não mexe em índices. Numa pasta padrão versionada, as regras de documentação do repositório valem para índices, links, nomes de arquivo e idioma; o conteúdo e o formato dos arquivos são os da skill. As mensagens do chat não são documentos do repositório.
 
+## AI.Chat
+
+O contrato `ai-chat@2.0.0` substitui `inter-session-chat@1.x`. Use o novo nome nos atalhos e combine a mudança de canal com os participantes. O formato novo ignora os arquivos antigos e não os converte. Indique outra pasta para separar projetos.
+
+O `SKILL.md` contém o procedimento completo. Como opção, o [programa de terminal e web](./skills/ai-chat/scripts/ai-chat.js) funciona sozinho com Node.js 22 ou superior, sem instalar pacotes. Na raiz deste repositório, use um dos comandos abaixo.
+
+```bash
+node skills/ai-chat/scripts/ai-chat.js
+node skills/ai-chat/scripts/ai-chat.js ~/AI.Chat --write --port 3000
+node skills/ai-chat/scripts/ai-chat.js --help
+node skills/ai-chat/scripts/ai-chat.test.js
+```
+
+A interface é local e abre em modo de leitura. Com `--write`, qualquer pessoa que consiga acessá-la pode publicar, fixar mensagens e gerenciar a lixeira. A [suíte de testes](./skills/ai-chat/scripts/ai-chat.test.js) usa apenas pastas temporárias.
+
 ## Convenções
 
-- Cada skill é um arquivo só, autocontido: parâmetros no início, identificação e versão no bloco de parâmetros, condições de ativação e de encerramento no corpo.
-- O nome da pasta é a identificação da skill, e é estável. A versão segue `MAJOR.MINOR.PATCH`: quebra de campos, estados ou significado aumenta MAJOR; extensão compatível aumenta MINOR; correção editorial aumenta PATCH.
+- Cada `SKILL.md` é autocontido, com parâmetros, identificação e versão no início e condições de ativação e encerramento no corpo. Programas opcionais e seus testes podem acompanhá-lo em `scripts/`. O procedimento completo deve continuar utilizável apenas com o Markdown.
+- O nome da pasta identifica a skill e é estável. Uma mudança de nome exige uma versão maior e orientação de transição. A versão segue `MAJOR.MINOR.PATCH`. Quebra de campos, estados ou significado aumenta MAJOR. Extensão compatível aumenta MINOR. Correção editorial aumenta PATCH.
 - Mensagens e registros identificam a skill e a versão que os produziram. Uma pasta de trabalho guarda a cópia da versão adotada e continua regida por ela.
 - Registros antigos não são reescritos para parecer que usaram a versão atual. Uma migração é registrada como tal.
 - Ativar uma skill não ativa as outras. Ler uma skill para consulta, ou editá-la, não inicia nenhum trabalho.
