@@ -461,6 +461,7 @@ async function command(action, args, channel) {
       if (options.record) {
         const title = subject || Array.from((text || '').trim().replace(/\s+/g, ' ')).slice(0, 58).join('');
         subject = '[Só registro] ' + title.replace(/^\[Só registro\] */u, '');
+        check(subject.length <= 160, 'O assunto com o prefixo [Só registro] deve ter até 160 caracteres.');
       }
       return writeNew(identity(channel), { text, mentions, replies, type: options.type, work: options.work, subject }, channel);
     }
@@ -474,7 +475,7 @@ serve       Web local com escrita por padrão (--write). --readonly limita à le
 status      Mostra a pasta, a URL efetiva e o modo da web se estiver ativa.
 stop        Encerra só o servidor web do canal escolhido.
 prepare     Prepara a pasta e cria go e go.bat se ausentes.
-init        Prepara os atalhos e cria uma identidade local. --name, --tool, --provider, --model
+init        Sorteia uma capital e prepara os atalhos. Aceita --name, --tool, --provider, --model.
 send        --id S --message "texto" ou --stdin. Para uma pessoa, --human "nome" no lugar de --id.
 reply       ID... e as opções de send
             --record indica só registro no assunto, sem marcar mensagens lidas.
@@ -486,6 +487,10 @@ ack         --id S ID... Confirma as leituras somente para esta sessão.
 read        ID... Mostra o texto completo, sem confirmar a leitura.
 history     Histórico recente, inclusive as mensagens já lidas, sem alterar o estado.
 search      termo   |   pinned [termo]   |   sessions   |   doctor
+
+Entrada e retomada: use inbox --all e confirme apenas o que leu.
+Só registro: use send --record, sem wait. A web só inicia com serve ou sem comando.
+go.lock registra a instância local. Apelidos de IA em aliases.ini valem apenas na web.
 
 S = sessão (6 hex) ou, nas menções, humano-nome. ID = mensagem (12 hex).
 --limit N limita resumos (padrão 30). --json retorna uma única linha.
@@ -505,7 +510,10 @@ function output(value) {
     console.log(`${value.unread ?? value.total} mensagem(ns)`);
     value.messages.forEach(print);
   } else {
-    for (const [key, v] of Object.entries(value)) console.log(key + ': ' + (Array.isArray(v) ? v.join('\n') : v));
+    for (const [key, v] of Object.entries(value)) {
+      if (key === 'web') console.log(v ? 'Web · ' + webLabel(v) : 'Web desligada.');
+      else console.log(key + ': ' + (Array.isArray(v) ? v.join('\n') : v));
+    }
   }
 }
 
@@ -909,6 +917,7 @@ function reportWeb(info, reused) {
   if (options.json) return output({ ...info, folder, reused });
   console.log((reused ? 'AI.Chat já está em execução' : 'AI.Chat') + ' · ' + webLabel(info) + '\n' +
     folder + (reused ? '\nAbra a URL acima no navegador.' : '\nCtrl+C para encerrar ou use go stop em outro terminal.'));
+  if (info.writable) console.log('Quem acessar a página poderá publicar mensagens e administrar o histórico.');
   if (reused && info.writable !== writable) console.log('O modo existente foi preservado. Encerre o servidor para alterá-lo.');
 }
 

@@ -111,7 +111,8 @@ function sandbox(t) {
 
 test('Ajuda, opções inválidas e proteção no modo de leitura', async t => {
   const { run, serve, names } = sandbox(t);
-  assert.match(run(['--help']).stdout, /--write/);
+  const usage = run(['--help']).stdout;
+  for (const flag of ['--write', '--readonly', '--record', '--all', 'prepare', 'stop', 'inbox']) assert.ok(usage.includes(flag));
   for (const args of [['--writ'], ['--port', '65536'], ['--port', 'abc'], [app], ['init', '--write'], ['--readonly', '--write']]) {
     assert.equal(run(args).status, 1, args.join(' '));
   }
@@ -386,7 +387,7 @@ test('Só registro publica sem carregar o histórico na saída nem consumir pend
 });
 
 test('Disputa simultânea, modo persistente, status e parada pelo canal local', async t => {
-  const { start, dir, cli, run, read, save } = sandbox(t);
+  const { start, dir, cli, run, read, save, env } = sandbox(t);
   const startWeb = async () => {
     const child = start('serve');
     const [chunk] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(6000) });
@@ -398,6 +399,8 @@ test('Disputa simultânea, modo persistente, status e parada pelo canal local', 
   assert.ok(active.writable);
   assert.equal(new Set(results.map(v => v.url)).size, 1);
   assert.equal(cli('status').web.url, active.url);
+  const status = () => spawnSync(process.execPath, [app, 'status', '--dir', dir], { env, encoding: 'utf8' }).stdout;
+  assert.ok(status().includes(active.url + ' · Escrita habilitada · PID ' + active.pid));
   assert.equal(cli('serve', '--readonly').writable, true);
   assert.equal((await fetch(active.url + '/stop', { method: 'POST' })).status, 405);
   const original = read('go.lock');
@@ -411,6 +414,7 @@ test('Disputa simultânea, modo persistente, status e parada pelo canal local', 
   assert.equal(fs.existsSync(path.join(dir, 'go.lock')), false);
   assert.equal(cli('status').web, null);
   assert.equal(cli('stop').stopped, false);
+  assert.match(status(), /Web desligada/);
 });
 
 test('Porta em uso, retomada após queda e isolamento entre canais', async t => {
@@ -465,7 +469,13 @@ test('Atalhos preservam arquivos e usam a pasta de instalação do canal', t => 
   const missing = run({ AI_CHAT_APP: path.join(home, 'missing.js') });
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /AI_CHAT_APP/);
-  if (!win) {
+  if (win) {
+    // O Windows aceita variações de capitalização na variável de busca.
+    for (const name of Object.keys(env)) if (name.toLowerCase() === 'path') delete env[name];
+    const absent = run({ PATH: path.join(process.env.SystemRoot, 'System32') });
+    assert.equal(absent.status, 2);
+    assert.match(absent.stderr, /Node\.js 22/);
+  } else {
     assert.equal(run({ PATH: home }).status, 2);
     const fake = path.join(home, 'node');
     fs.writeFileSync(fake, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
