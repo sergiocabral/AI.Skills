@@ -1,6 +1,6 @@
 # Confere, a cada push e a cada pull request, se todo documento Markdown do
 # repositório tem link no README.md e se os links do README.md apontam arquivos
-# que existem. Num pull request, confere o resultado do merge da contribuição.
+# que existem. Testa o AI.Chat nas duas plataformas, inclusive no merge proposto.
 name: Check
 
 on:
@@ -37,6 +37,21 @@ jobs:
           done <<< "$links"
           ((status)) || echo 'No problems.'
           exit "$status"
+
+  ai-chat:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
       - name: Testar AI.Chat
         run: |
           node --check skills/ai-chat/scripts/ai-chat.js
