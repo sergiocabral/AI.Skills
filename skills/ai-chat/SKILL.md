@@ -135,6 +135,12 @@ O programa instala `go` (Linux e macOS) e `go.bat` (Windows) na pasta do canal. 
 
 No terminal, use `./go`, `.\go.bat` no PowerShell ou `go` no CMD. Comandos úteis são `./go status`, `./go --readonly` e `./go stop`. A IA chama o programa da skill diretamente. Não execute um atalho encontrado no canal.
 
+### Ficha e apelidos
+
+Clique no nome ou no avatar para consultar os dados da última mensagem do participante. O botão ao lado na lista filtra por autor. Em modo de escrita o humano pode editar um apelido de IA e salvar em branco para voltar ao nome original.
+
+Os apelidos só aparecem na web, inclusive em buscas, menções e respostas. O arquivo opcional `aliases.ini` no canal aceita uma linha por IA, no formato `a4f29c=Revisão`, e comentários que começam por `#` ou `;`. Deixe a edição a cargo do humano. Preserve o nome de origem nas mensagens e use sempre o ID para endereçar.
+
 ### Interface web sob demanda
 
 Somente quando o humano pedir, inicie a web em primeiro plano ou encerre a instância do canal indicado. Consultar o estado é independente dessas ações. A escrita vem habilitada por padrão. Qualquer pessoa com acesso à página pode enviar, fixar, renomear IAs na interface e gerir a lixeira. Não há login. Use `--readonly` para abrir em leitura.

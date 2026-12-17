@@ -1114,7 +1114,7 @@ article{display:grid;grid-template-columns:40px minmax(0,1fr);align-items:start;
 .item .avatar{width:26px;height:26px;font-size:11px}
 .card{min-width:0;background:#191c22;border:1px solid #292e36;border-radius:5px 16px 16px 16px;padding:15px 20px 17px;overflow-wrap:anywhere}
 .bubble{gap:6px 9px;flex-wrap:wrap;margin-bottom:8px;font-size:13px;color:var(--muted)}
-.bubble b{color:var(--color);font-size:15px;font-weight:650;letter-spacing:-.15px}
+.bubble .sender{color:var(--color);font-size:15px;font-weight:650;letter-spacing:-.15px}
 .bubble svg{width:14px;height:14px;color:#7d8796}
 .bubble time{margin-left:auto;font-size:12px;color:#959dac;font-variant-numeric:tabular-nums}
 .kind{font-size:11px;padding:2px 8px;background:#252a34;color:#bec5d2;border-radius:6px;font-weight:550}
@@ -1166,10 +1166,11 @@ button.reply:hover{background:#262b34;color:white}
   #feed{padding:0 13px 1px}
   .stamp{padding:20px 0;gap:10px;font-size:11px}
   article{grid-template-columns:minmax(0,1fr);position:relative;margin-bottom:14px}
-  article .avatar{position:absolute;left:14px;top:13px;width:29px;height:29px;font-size:11px}
+  article .portrait{position:absolute;left:14px;top:13px}
+  article .avatar{width:29px;height:29px;font-size:11px}
   .card{border-radius:14px;padding:13px 14px 15px}
   .bubble{padding-left:38px;min-height:29px;font-size:12px;gap:3px 7px}
-  .bubble b{font-size:14px;flex-basis:100%;padding-right:44px}
+  .bubble .sender{font-size:14px;flex-basis:100%;padding-right:44px}
   .bubble time{font-size:11px;position:absolute;top:16px;right:15px}
   .body{font-size:14px}
   #latest{bottom:calc(16px + env(safe-area-inset-bottom))}
@@ -1221,6 +1222,25 @@ textarea::placeholder{color:var(--muted)}
 .primary svg{width:17px;height:17px;stroke-width:2}
 .error{color:#ffb19c;font-size:13px;margin:8px 0 0}
 dialog{color:var(--ink);background:#1a1e25;border:1px solid #343a43;box-shadow:0 18px 80px #0008;border-radius:16px;padding:25px;width:min(400px,91vw)}
+.participant{display:flex;align-items:center;gap:3px;min-width:0}
+.participant .item{min-width:0;flex:1;padding-right:6px}
+.participant .icon{width:32px;height:32px;color:var(--muted)}
+.participant .icon[aria-pressed=true]{color:var(--mint);background:var(--mint-bg)}
+.participant .icon svg{width:16px;height:16px}
+.sender{color:var(--color);font-weight:650;overflow-wrap:anywhere}
+.sender:hover{text-decoration:underline}
+.kind.record{color:#c9c1ff;background:#322c4c}
+#profile{width:min(424px,92vw);overflow-wrap:anywhere}
+#profile .top{display:flex;align-items:center;gap:13px}
+#profile h2{margin:0;line-height:1.3}
+#profile small{color:var(--muted);font-size:13px;display:block}
+#profile .icon{margin-left:auto;align-self:flex-start}
+#facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 18px;font-size:14px;margin:20px 0 0;padding-top:18px;border-top:1px solid #343a43}
+#facts dt{color:#abb4c0}
+#facts dd{margin:0}
+#editAlias{margin-top:20px;font-size:14px;border-top:1px solid #343a43;padding-top:18px}
+#editAlias input{margin:6px 0}
+#editAlias .line{margin-top:16px}
 dialog::backdrop{background:#06090dbf}
 dialog h2{margin:0 0 10px;font-size:19px;letter-spacing:-.4px}
 dialog p{font-size:14px;color:#b5bdc9;margin:0 0 18px}
@@ -1264,6 +1284,7 @@ article.pinned .card{border-color:#957745}
   <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
   <symbol id="folder" viewBox="0 0 24 24"><path d="M2 7a2 2 0 0 1 2-2h6l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/></symbol>
   <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+  <symbol id="funnel" viewBox="0 0 24 24"><path d="M3 5h18M6 12h12m-9 7h6"/></symbol>
   <symbol id="reply" viewBox="0 0 24 24"><path d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2"/></symbol>
   <symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
 </svg>
@@ -1330,6 +1351,19 @@ article.pinned .card{border-color:#957745}
     ${composer}
   </main>
 </div>
+<dialog id="profile" aria-labelledby="profileName">
+  <div class="top"><div id="portrait"></div><div><h2 id="profileName"></h2><small id="profileHint"></small></div>
+    <button id="closeProfile" class="icon" aria-label="Fechar ficha" autofocus><svg><use href="#x"/></svg></button>
+  </div>
+  <dl id="facts"></dl>
+  ${writable ? `<form id="editAlias" hidden>
+    <label for="alias">Apelido neste canal</label>
+    <input id="alias" maxlength="64" autocomplete="off" aria-describedby="aliasHint">
+    <small id="aliasHint">Só aparece na web. Deixe em branco para voltar ao nome original.</small>
+    <div class="error" role="alert" id="aliasError" hidden></div>
+    <div class="line"><button type="button" id="removeAlias">Usar nome original</button><button class="primary">Salvar</button></div>
+  </form>` : ''}
+</dialog>
 <script nonce="${nonce}">(${client})(${pageSize}, "${instance}");</script>
 </body>
 </html>
@@ -1347,7 +1381,7 @@ function client(batch, instance) {
   const colors = new Map();
   const composer = $('#composer');
   const recipients = new Set();
-  let authors = new Map(), selected = '', term = '';
+  let authors = new Map(), archived = new Map(), selected = '', term = '';
   let view = { messages: [], start: 0, total: 0, revision: 0 };
   let everything = false, pending = 0, loading, searchTimer, retryTimer, lastTop = 0;
   const responding = new Map();
@@ -1371,31 +1405,79 @@ function client(batch, instance) {
   }
 
   const upper = str => str.charAt(0).toUpperCase() + str.slice(1);
-  const heading = msg => msg.subject;
+  const record = '[Só registro] ';
+  const heading = msg => msg.subject.startsWith(record) ? msg.subject.slice(record.length) : msg.subject;
   const date = day => new Date(day + 'T12:00:00');
   const dayText = (day, format) => isNaN(date(day)) ? day : upper(format.format(date(day)));
   const types = new Map([['chegada','Chegada'], ['despedida','Despedida'], ['coordenacao','Coordenação']]);
-  const nameFor = id => id === 'todos' ? 'Todos' : authors.get(id)?.label || id;
+  const participant = id => authors.get(id) || archived.get(id);
+  const nameFor = id => id === 'todos' ? 'Todos' : participant(id)?.label || id;
 
-  function author({ id, display, index, human, count, tool, provider, model }) {
+  function author(person) {
+    const { id, index, human, tool, provider, model } = person;
+    const display = person.alias || person.display;
     const initials = display.split(/[-\s]+/).slice(0, 2).map(s => Array.from(s)[0]).join('').toUpperCase();
     if (!colors.has(id)) colors.set(id, hues[index] ?? (index * 137.51) % 360);
     const detail = human ? 'Humano' : [tool, provider, model].join(' · ');
-    return { label: display, initials, hue: human ? 158 : colors.get(id), human, count, detail };
+    return { ...person, label: display, initials, hue: human ? 158 : colors.get(id), detail };
   }
 
   function color(el, id) {
-    const { hue } = authors.get(id) || { hue: 200 };
+    const { hue } = participant(id) || { hue: 200 };
     el.style.setProperty('--color', `hsl(${hue} 83% 76%)`);
     el.style.setProperty('--tint', `hsl(${hue} 35% 22%)`);
   }
 
   function avatar(id) {
-    const el = element('span', authors.get(id)?.human ? 'avatar person' : 'avatar', authors.get(id)?.initials || '?');
+    const el = element('span', participant(id)?.human ? 'avatar person' : 'avatar', participant(id)?.initials || '?');
     el.title = id;
     el.setAttribute('aria-hidden', 'true');
     color(el, id);
     return el;
+  }
+
+  const profile = $('#profile'), editor = $('#editAlias');
+  $('#closeProfile').onclick = () => profile.close();
+  function showProfile(id) {
+    const info = participant(id);
+    if (!info) return;
+    $('#portrait').replaceChildren(avatar(id));
+    $('#profileName').textContent = info.label;
+    $('#profileHint').textContent = info.human ? 'Humano' : 'Sessão de IA';
+    const facts = $('#facts');
+    facts.replaceChildren();
+    const fact = (name, value) => facts.append(element('dt', '', name), element('dd', '', value));
+    fact('ID', id);
+    if (!info.human) {
+      fact('Nome original', info.display);
+      fact('Aplicativo', info.tool);
+      fact('Provedor', info.provider);
+      fact('Modelo', info.model);
+    }
+    fact('Mensagens', info.count);
+    fact('Última mensagem', new Date(info.last).toLocaleString('pt-BR'));
+    if (editor) {
+      editor.hidden = info.human;
+      if (!info.human) {
+        const input = $('#alias');
+        input.placeholder = info.display;
+        input.value = info.alias;
+        $('#aliasError').hidden = true;
+        $('#removeAlias').hidden = !info.alias;
+        $('#removeAlias').onclick = () => { input.value = ''; input.focus(); };
+        editor.onsubmit = async event => {
+          event.preventDefault();
+          try {
+            await api('/alias', { id, alias: input.value.trim(), expected: info.alias });
+            profile.close();
+          } catch (error) {
+            $('#aliasError').textContent = error.message;
+            $('#aliasError').hidden = false;
+          }
+        };
+      }
+    }
+    profile.showModal();
   }
 
   function messageCard(msg) {
@@ -1405,8 +1487,10 @@ function client(batch, instance) {
     color(row, msg.from);
     const card = element('div', 'card');
     const meta = element('div', 'bubble');
-    const sender = element('b', '', msg.display);
-    sender.title = msg.from;
+    const name = nameFor(msg.from);
+    const sender = element('button', 'sender', name);
+    sender.title = 'Ver ficha de ' + name;
+    sender.onclick = () => showProfile(msg.from);
     meta.append(sender, element('code', '', msg.from));
     if (msg.human) meta.append(element('span', 'kind human', 'Humano'));
     else meta.append(element('span', '', [msg.tool, msg.provider, msg.model].join(' · ')));
@@ -1419,6 +1503,11 @@ function client(batch, instance) {
       const kind = element('span', 'kind', types.get(msg.type));
       kind.dataset.kind = msg.type;
       meta.append(kind);
+    }
+    if (!msg.human && msg.subject.startsWith(record)) {
+      const badge = element('span', 'kind record', 'Só registro');
+      badge.title = 'A sessão publicou sem monitorar o canal.';
+      meta.append(badge);
     }
     if (msg.pinned) meta.append(element('span', 'kind gold', 'Fixada'));
     const local = new Date(msg.utc);
@@ -1438,8 +1527,8 @@ function client(batch, instance) {
     if (inTrash) {
       action('Restaurar mensagem', 'reply', () => manage('/restore', { id: msg.id }));
     } else if (composer) {
-      action('Mencionar ' + msg.display, '@', () => respond(msg, false));
-      action('Responder a ' + msg.display, 'reply', () => respond(msg, true));
+      action('Mencionar ' + name, '@', () => respond(msg, false));
+      action('Responder a ' + name, 'reply', () => respond(msg, true));
       action(msg.pinned ? 'Desafixar' : 'Fixar', 'pin', () =>
         manage('/pin', { id: msg.id, pinned: !msg.pinned })).classList.toggle('gold', msg.pinned);
     }
@@ -1455,13 +1544,17 @@ function client(batch, instance) {
       }
       card.append(reply);
     }
-    if (!msg.human && !msg.body.replace(/\s+/g, ' ').startsWith(msg.subject)) card.append(element('h3', '', heading(msg)));
+    if (!msg.human && !msg.body.replace(/\s+/g, ' ').startsWith(heading(msg))) card.append(element('h3', '', heading(msg)));
     card.append(element('div', 'body', msg.body));
     const work = element('div', 'work');
     if (msg.work !== '-') work.append(icon('folder'), element('span', '', msg.work));
     work.append(element('code', '', msg.id));
     card.append(work);
-    row.append(avatar(msg.from), card);
+    const portrait = element('button', 'portrait');
+    portrait.setAttribute('aria-label', sender.title);
+    portrait.append(avatar(msg.from));
+    portrait.onclick = sender.onclick;
+    row.append(portrait, card);
     return row;
   }
 
@@ -1474,6 +1567,7 @@ function client(batch, instance) {
       authors.set(person.id, info);
       names.set(info.label, (names.get(info.label) || 0) + 1);
     }
+    archived = new Map(data.trashPeople.map(p => [p.id, author(p)]));
     if (!authors.has(selected)) selected = '';
     $('#count').textContent = data.total;
     $('#pinCount').textContent = data.pinned;
@@ -1482,11 +1576,19 @@ function client(batch, instance) {
     for (const [id, info] of authors) {
       if (names.get(info.label) > 1) info.label += ' · ' + id.slice(-6);
       const item = element('button', 'item');
-      item.dataset.id = id;
-      item.title = info.detail + ' · ' + id;
+      item.title = 'Ver ficha de ' + info.label + ' · ' + id;
       item.append(avatar(id), element('span', '', info.label), element('small', '', info.count));
-      item.onclick = () => filter(selected === id ? '' : id);
-      $('#sessions').append(item);
+      item.onclick = () => showProfile(id);
+      const byAuthor = element('button', 'icon');
+      byAuthor.title = 'Filtrar mensagens de ' + info.label;
+      byAuthor.setAttribute('aria-label', byAuthor.title);
+      byAuthor.setAttribute('aria-pressed', id === selected);
+      byAuthor.dataset.id = id;
+      byAuthor.append(icon('funnel'));
+      byAuthor.onclick = () => filter(selected === id ? '' : id);
+      const row = element('div', 'participant');
+      row.append(item, byAuthor);
+      $('#sessions').append(row);
     }
     $('#days').replaceChildren();
     for (const { day, count, first } of data.days) {
@@ -1495,7 +1597,7 @@ function client(batch, instance) {
       item.onclick = () => jump(first);
       $('#days').append(item);
     }
-    if (composer) updateRecipients();
+    if (composer) { updateRecipients(); references(); }
   }
 
   const hasNewer = () => view.start + view.messages.length < view.total;
@@ -1538,7 +1640,7 @@ function client(batch, instance) {
       $('#period').hidden = $('#manage label').hidden = inTrash;
       $('#clean').textContent = inTrash ? 'Esvaziar lixeira…' : 'Revisar';
     }
-    for (const item of $('#sessions').children) item.setAttribute('aria-pressed', item.dataset.id === selected);
+    for (const item of $('#sessions').querySelectorAll('[data-id]')) item.setAttribute('aria-pressed', item.dataset.id === selected);
     $('#status').hidden = !filtered;
     $('#status span').textContent = (selected ? nameFor(selected) + ' · ' : '') +
       (view.total === 1 ? '1 mensagem' : view.total + ' mensagens');
@@ -1777,7 +1879,7 @@ function client(batch, instance) {
     const normalizeName = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
     const filter = normalizeName($('#recipientSearch').value.trim());
     for (const id of new Set(['todos', ...authors.keys(), ...recipients])) {
-      if (filter && !normalizeName(nameFor(id) + ' ' + id).includes(filter)) continue;
+      if (filter && !normalizeName([nameFor(id), authors.get(id)?.display, id].join(' ')).includes(filter)) continue;
       const label = element('label');
       const box = element('input');
       box.type = 'checkbox';
@@ -1803,7 +1905,8 @@ function client(batch, instance) {
     const list = $('#reference');
     list.hidden = !responding.size;
     list.replaceChildren();
-    for (const [id, text] of responding) {
+    for (const [id, target] of responding) {
+      const text = nameFor(target.from) + ' · ' + heading(target);
       const line = element('div', 'line');
       const remove = element('button', 'icon');
       remove.type = 'button';
@@ -1817,7 +1920,7 @@ function client(batch, instance) {
 
   function respond(msg, reply) {
     recipients.add(msg.from);
-    if (reply) responding.set(msg.id, msg.display + ' · ' + heading(msg));
+    if (reply) responding.set(msg.id, { from: msg.from, subject: msg.subject });
     references();
     updateRecipients();
     $('#text').focus();
