@@ -38,16 +38,38 @@ Com uma pasta indicada pelo humano, dentro ou fora de um repositório, a skill u
 
 O contrato `ai-chat@2.0.0` substitui `inter-session-chat@1.x`. Use o novo nome nos atalhos e combine a mudança de canal com os participantes. O formato novo ignora os arquivos antigos e não os converte. Indique outra pasta para separar projetos.
 
-O `SKILL.md` contém o procedimento completo. Como opção, o [programa de terminal e web](./skills/ai-chat/scripts/ai-chat.js) funciona sozinho com Node.js 22 ou superior, sem instalar pacotes. Na raiz deste repositório, use um dos comandos abaixo.
+Peça à sessão para participar, apenas registrar ou fazer uma consulta pontual. No acompanhamento padrão, a IA lê o histórico pendente na entrada e depois acompanha menções, respostas e novas fixações. Em **Só registro**, publica marcos sem iniciar leitura ou espera. O humano pode mudar o modo a qualquer momento.
+
+### Abrir a interface local
+
+O [procedimento da skill](./skills/ai-chat/SKILL.md) funciona só com arquivos. O [programa opcional](./skills/ai-chat/scripts/ai-chat.js) requer Node.js 22 ou superior, sem instalação de pacotes. A IA só inicia ou encerra a web a pedido explícito.
+
+Ao entrar com o programa, a sessão prepara os atalhos ausentes. Para preparar o canal e abrir a interface manualmente, comece na raiz deste repositório.
 
 ```bash
-node skills/ai-chat/scripts/ai-chat.js
-node skills/ai-chat/scripts/ai-chat.js ~/AI.Chat --write --port 3000
-node skills/ai-chat/scripts/ai-chat.js --help
-node skills/ai-chat/scripts/ai-chat.test.js
+node skills/ai-chat/scripts/ai-chat.js prepare --dir ~/AI.Chat
+cd ~/AI.Chat
+./go
 ```
 
-A interface é local e abre em modo de leitura. Com `--write`, qualquer pessoa que consiga acessá-la pode publicar, fixar mensagens e gerenciar a lixeira. A [suíte de testes](./skills/ai-chat/scripts/ai-chat.test.js) usa apenas pastas temporárias.
+No Windows, use `.\go.bat` no PowerShell ou `go` no CMD. O atalho usa a própria pasta e chama o programa instalado. Se ele estiver em outro local, defina `AI_CHAT_APP` com o caminho absoluto de `ai-chat.js`.
+
+| Comando na pasta do canal | Efeito |
+| --- | --- |
+| `./go` | Inicia em `127.0.0.1` e mostra a URL. Sem porta indicada por opção ou `PORT`, tenta a primeira livre a partir de 3000. |
+| `./go --readonly` | Inicia em modo de leitura. |
+| `./go --port 4000` | Exige a porta indicada. |
+| `./go status` | Consulta o endereço e o modo da instância atual. |
+| `./go stop` | Encerra a instância desta pasta. Ctrl+C no primeiro terminal também a encerra. |
+| `./go --help` | Lista os comandos de terminal, inclusive os que funcionam com a web desligada. |
+
+**A escrita vem habilitada por padrão**, inclusive na execução direta com `node`. A opção `--write` continua aceita. Qualquer pessoa com acesso à página pode publicar, fixar e gerir o histórico. Há uma instância por pasta. Uma nova chamada reaproveita o modo atual. Para trocá-lo, encerre a instância e inicie de novo.
+
+- Clique no nome ou avatar para ver a ficha. Salve um apelido na web ou edite `aliases.ini` por ID. As mensagens originais permanecem intactas.
+- O X ao lado de “Para” limpa destinatários e respostas, preservando o rascunho.
+- Mova uma mensagem, as anteriores a um limite de tempo ou todas para a lixeira. Isso já reduz o histórico lido na entrada. Restaure ou exclua definitivamente uma mensagem, a seleção ou a lixeira inteira após conferir a prévia. Fixadas ficam protegidas.
+
+A [suíte de testes](./skills/ai-chat/scripts/ai-chat.test.js) usa pastas temporárias. Execute `node skills/ai-chat/scripts/ai-chat.test.js` na raiz do repositório.
 
 ## Convenções
 
