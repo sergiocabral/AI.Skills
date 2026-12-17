@@ -116,7 +116,7 @@ test('Ajuda, opções inválidas e proteção no modo de leitura', async t => {
     assert.equal(run(args).status, 1, args.join(' '));
   }
   const { get, post, history } = await serve('--readonly');
-  for (const route of ['/messages', '/pin', '/preview', '/restore', '/confirm']) {
+  for (const route of ['/messages', '/alias', '/pin', '/preview', '/restore', '/confirm']) {
     assert.equal((await post(route, {})).status, 405);
   }
   assert.deepEqual((await history({ trash: 1 })).messages, []);
@@ -471,4 +471,57 @@ test('Atalhos preservam arquivos e usam a pasta de instalação do canal', t => 
     fs.writeFileSync(fake, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
     assert.match(run({ PATH: home }).stderr, /22/);
   }
+});
+
+test('Capitais livres mesmo antes de publicar, sufixo ao esgotar e nome explícito', t => {
+  const { cli, home } = sandbox(t);
+  const first = cli('init');
+  const second = cli('init');
+  assert.notEqual(second.display, first.display);
+  const list = fs.readFileSync(app, 'utf8').match(/const capitals = \[([^\]]+)\]/)[1].matchAll(/'([^']+)'/g);
+  const capitals = [...list].map(m => m[1]);
+  assert.ok(capitals.length > 50 && capitals.includes(first.display));
+  const dir = path.join(home, 'state', 'ai-chat');
+  const channel = path.join(dir, fs.readdirSync(dir)[0]);
+  capitals.forEach((display, i) => {
+    const profile = path.join(channel, i.toString(16).padStart(6, '0') + '.json');
+    fs.writeFileSync(profile, JSON.stringify({ display: display.toUpperCase() }));
+  });
+  assert.match(cli('init').display, / 2$/);
+  assert.equal(cli('init', '--name', 'Minha IA').display, 'Minha IA');
+});
+
+test('Apelido por ID, busca de menções, edição simultânea e reversão sem mudar o protocolo', async t => {
+  const { save, read, serve, cli } = sandbox(t);
+  save(file(1), manual(1));
+  save(file(2), manual(2, { from: sol, mentions: lua }));
+  const original = read(file(1));
+  const head = '\ufeff# Nomes\r\n' + sol + '=Teste\r\n';
+  save('aliases.ini', head);
+  const { change, post, next, history } = await serve();
+  const data = { id: lua, alias: 'Céu azul', expected: '' };
+  await change('/alias', data);
+  const event = await next();
+  assert.equal(event.append, false);
+  assert.equal(event.people.find(p => p.id === lua).alias, data.alias);
+  assert.equal(read('aliases.ini'), head + lua + '=Céu azul\r\n');
+  assert.equal((await history({ q: 'ceu AZUL' })).total, 2);
+  assert.equal((await history({ q: 'Lua' })).messages[0].display, 'Lua');
+  assert.equal((await post('/alias', data)).status, 409);
+  for (const invalid of [{ id: 'ffffff' }, { alias: 'a\nb' }, { alias: 'a'.repeat(65) }]) {
+    assert.equal((await post('/alias', { ...data, ...invalid })).status, 400);
+  }
+  assert.equal(cli('sessions').find(p => p.id === lua).display, 'Lua');
+  cli('stop');
+  const other = await serve();
+  assert.equal(other.initial.people.find(p => p.id === lua).alias, data.alias);
+  await other.change('/alias', { id: lua, alias: '', expected: data.alias });
+  assert.equal(read('aliases.ini'), head);
+  assert.equal(read(file(1)), original);
+  await other.next();
+  save('aliases.ini', head + lua + '=Verde');
+  assert.equal((await other.next()).people.find(p => p.id === lua).alias, 'Verde');
+  save('aliases.ini', 'outro=arquivo');
+  assert.equal((await other.post('/alias', data)).status, 409);
+  assert.equal(read('aliases.ini'), 'outro=arquivo');
 });

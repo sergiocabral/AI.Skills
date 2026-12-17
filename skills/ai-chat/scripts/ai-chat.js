@@ -281,12 +281,56 @@ function prepare() {
   return { folder, created, preserved };
 }
 
+const capitals = [
+  'Abuja', 'Acra', 'Amã', 'Amsterdã', 'Ancara', 'Atenas', 'Bagdá', 'Baku', 'Bamako', 'Bangcoc',
+  'Beirute', 'Belgrado', 'Berlim', 'Bogotá', 'Brasília', 'Bratislava', 'Bruxelas', 'Bucareste',
+  'Budapeste', 'Buenos Aires', 'Praia', 'Cairo', 'Camberra',
+  'Caracas', 'Cartum', 'Copenhague', 'Dacar', 'Damasco', 'Díli', 'Doha', 'Dublin', 'Estocolmo',
+  'Hanói', 'Havana', 'Helsinque', 'Kigali', 'Sucre', 'Lima', 'Lisboa', 'Liubliana',
+  'Londres', 'Luanda', 'Madri', 'Manágua', 'Manila', 'Maputo', 'Montevidéu', 'Nairóbi', 'Nassau',
+  'Nicósia', 'Oslo', 'Ottawa', 'Paramaribo', 'Paris', 'Pequim', 'Praga', 'Quito', 'Rabat', 'Reiquiavique',
+  'Riga', 'Roma', 'Santiago', 'Sarajevo', 'Seul', 'Sófia', 'Tbilisi', 'Tirana', 'Tóquio', 'Túnis',
+  'Varsóvia', 'Viena', 'Vilnius', 'Washington', 'Wellington', 'Zagreb'
+];
+
+// Inclui perfis locais que ainda não publicaram. Uma reserva breve separa dois init simultâneos.
+function withCapital(people, create) {
+  const dir = stateDir();
+  const used = new Set(people.map(p => normalize(p.display)));
+  function collect() {
+    for (const name of fs.readdirSync(dir)) {
+      if (!/^[a-f0-9]{6}\.json$/.test(name)) continue;
+      try { used.add(normalize(JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')).display)); }
+      catch { /* Um perfil incompleto não impede criar outra identidade. */ }
+    }
+  }
+  collect();
+  for (let n = 1; ; n++) {
+    const choices = capitals.map(c => n === 1 ? c : c + ' ' + n).filter(c => !used.has(normalize(c)));
+    while (choices.length) {
+      const [display] = choices.splice(randomInt(choices.length), 1);
+      const reservation = path.join(dir, '.init-' + slug(display));
+      try { fs.writeFileSync(reservation, '', { flag: 'wx', mode: 0o600 }); }
+      catch (error) {
+        if (error.code === 'EEXIST') continue;
+        throw error;
+      }
+      try {
+        collect();
+        if (!used.has(normalize(display))) return create(display);
+      } finally { fs.unlinkSync(reservation); }
+    }
+  }
+}
+
 function init(channel) {
-  const words = 'Lua Cedro Aurora Atlas Brisa Farol Caju Nuvem Estrela Sol Lince Jasmim Luar Coral Íris Ouro Pipa Jade Neve'.split(' ');
   const people = participants(channel.entries);
-  const free = words.filter(w => !people.some(p => p.display === w));
-  const choices = free.length ? free : words;
-  const profile = { display: options.name || choices[randomInt(choices.length)], human: false };
+  const create = display => saveIdentity(people, display);
+  return options.name ? create(options.name) : withCapital(people, create);
+}
+
+function saveIdentity(people, display) {
+  const profile = { display, human: false };
   for (const key of ['tool', 'provider', 'model']) profile[key] = options[key] || 'desconhecido';
   check([profile.tool, profile.provider, profile.model].every(v => single(v)) &&
     single(profile.display, 64) && profile.provider !== 'humano', 'Identidade inválida.');
@@ -510,7 +554,52 @@ async function main() {
 
 const instance = randomId(16);
 const clients = new Map();
-let active, trash, summary, preview;
+let active, trash, summary, preview, aliases;
+
+// O arquivo de apelidos é opcional. Linhas desconhecidas bloqueiam a edição pela web.
+function readAliases() {
+  const file = path.join(directory(), 'aliases.ini');
+  const values = new Map();
+  try {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return { file, values, raw: '' };
+    check(stat.isFile() && stat.size <= 131072);
+    const raw = fs.readFileSync(file, { encoding: 'utf8', flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW });
+    const rows = raw.replace(/^\ufeff/, '').split(/\r?\n/);
+    for (const [index, row] of rows.entries()) {
+      if (/^\s*(?:[#;]|$)/.test(row)) continue;
+      const match = row.match(/^\s*([0-9a-f]{6})\s*=(.*)$/);
+      check(match && !values.has(match[1]));
+      const alias = match[2].trim();
+      check(!alias || single(alias, 64));
+      values.set(match[1], { alias, index });
+    }
+    return { file, raw, rows, values };
+  } catch {
+    return { file, values: new Map(), error: 'Confira o arquivo aliases.ini antes de editar apelidos.' };
+  }
+}
+
+function setAlias({ id, alias, expected }) {
+  check(!aliases.error, aliases.error, 409);
+  check([...summary.people, ...summary.trashPeople].some(p => p.id === id && !p.human), 'IA desconhecida.');
+  check(typeof alias === 'string' && (alias === '' || single(alias, 64)), 'Apelido inválido.');
+  const current = aliases.values.get(id);
+  check(expected === (current?.alias || ''), 'O apelido mudou. Reabra a ficha.', 409);
+  const rows = [...(aliases.rows || [])];
+  const value = alias.trim();
+  if (current) rows.splice(current.index, 1, ...(value ? [id + '=' + value] : []));
+  else if (value) rows.splice(rows.at(-1) === '' ? rows.length - 1 : rows.length, 0, id + '=' + value);
+  else return { id, alias: '' };
+  const text = (aliases.raw.startsWith('\ufeff') ? '\ufeff' : '') + rows.join(aliases.raw.includes('\r\n') ? '\r\n' : '\n');
+  check(Buffer.byteLength(text) <= 131072, 'Arquivo de apelidos muito grande.');
+  replaceFile(aliases.file, text);
+  return { id, alias: value };
+}
+
+function webPeople(entries) {
+  return participants(entries).map(p => ({ ...p, alias: aliases.values.get(p.id)?.alias || '' }));
+}
 
 function samePrefix(a, b) {
   if (!a || a.entries.size > b.entries.size) return false;
@@ -537,8 +626,10 @@ function notify(res, formatter, append) {
 function refresh() {
   const next = scan(false, active?.entries);
   const bin = writable ? scan(true, trash?.entries) : { entries: new Map(), issues: [], ids: new Set() };
-  const append = samePrefix(active, next);
-  const warning = next.issues.length || bin.issues.length ? 'Há arquivos inválidos. Consulte o comando doctor.' : '';
+  const names = readAliases();
+  const append = samePrefix(active, next) && aliases.raw === names.raw && aliases.error === names.error;
+  aliases = names;
+  const warning = names.error || (next.issues.length || bin.issues.length ? 'Há arquivos inválidos. Consulte o comando doctor.' : '');
   const changed = !append || active.entries.size !== next.entries.size ||
     !samePrefix(trash, bin) || trash.entries.size !== bin.entries.size || summary.warning !== warning;
   active = next;
@@ -547,7 +638,7 @@ function refresh() {
   const entries = active.entries;
   summary = {
     instance, warning, revision: (summary?.revision || 0) + 1, folder: path.basename(folder),
-    total: entries.size, people: participants(entries), trashed: trash.entries.size,
+    total: entries.size, people: webPeople(entries), trashed: trash.entries.size, trashPeople: webPeople(trash.entries),
     pinned: [...entries.values()].filter(e => e.message.pinned).length
   };
   for (const [res, format] of clients) notify(res, format, append);
@@ -571,7 +662,9 @@ function history(params) {
   const matches = [];
   for (const entry of channel.entries.values()) {
     const msg = entry.message;
-    if (from && msg.from !== from || pinned && !msg.pinned || !matchesTerm(entry, term)) continue;
+    if (from && msg.from !== from || pinned && !msg.pinned) continue;
+    if (!matchesTerm(entry, term) && ![msg.from, ...msg.mentions].some(id =>
+      normalize(aliases.values.get(id)?.alias || '').includes(term))) continue;
     matches.push(msg);
   }
   const total = matches.length;
@@ -610,6 +703,7 @@ function move(entry, origin, destination, name) {
 }
 
 function management(route, data) {
+  if (route === '/alias') return setAlias(data);
   if (route === '/pin' || route === '/restore') {
     const restoring = route === '/restore';
     const entry = (restoring ? trash : active).entries.get(data.id);
@@ -701,7 +795,7 @@ function webServer() {
     const [route, query] = req.url.split('?', 2);
     const params = new URLSearchParams(query);
     try {
-      if (writable && ['/messages', '/pin', '/restore', '/preview', '/confirm'].includes(route) &&
+      if (writable && ['/messages', '/alias', '/pin', '/restore', '/preview', '/confirm'].includes(route) &&
           req.method === 'POST') return await post(req, res, route);
       if (req.method !== 'GET') return res.writeHead(405, { Allow: 'GET' }).end();
       if (route === '/messages') return json(res, 200, history(params));
