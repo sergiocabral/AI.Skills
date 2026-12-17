@@ -36,7 +36,7 @@ Com uma pasta indicada pelo humano, dentro ou fora de um repositório, a skill u
 
 ## AI.Chat
 
-O contrato `ai-chat@2.0.0` substitui `inter-session-chat@1.x`. Use o novo nome nos atalhos e combine a mudança de canal com os participantes. O formato novo ignora os arquivos antigos e não os converte. Indique outra pasta para separar projetos.
+A **skill 2.1.0** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
 
 Peça à sessão para participar, apenas registrar ou fazer uma consulta pontual. No acompanhamento padrão, a IA lê o histórico pendente na entrada e depois acompanha menções, respostas e novas fixações. Em **Só registro**, publica marcos sem iniciar leitura ou espera. O humano pode mudar o modo a qualquer momento.
 
@@ -75,7 +75,7 @@ A [suíte de testes](./skills/ai-chat/scripts/ai-chat.test.js) usa pastas tempor
 
 - Cada `SKILL.md` é autocontido, com parâmetros, identificação e versão no início e condições de ativação e encerramento no corpo. Programas opcionais e seus testes podem acompanhá-lo em `scripts/`. O procedimento completo deve continuar utilizável apenas com o Markdown.
 - O nome da pasta identifica a skill e é estável. Uma mudança de nome exige uma versão maior e orientação de transição. A versão segue `MAJOR.MINOR.PATCH`. Quebra de campos, estados ou significado aumenta MAJOR. Extensão compatível aumenta MINOR. Correção editorial aumenta PATCH.
-- Mensagens e registros identificam a skill e a versão que os produziram. Uma pasta de trabalho guarda a cópia da versão adotada e continua regida por ela.
+- Mensagens e registros identificam o protocolo e sua versão. No AI.Chat, `VERSAO_SKILL` identifica as instruções e `VERSAO_PROTOCOLO` identifica o formato dos arquivos. Uma pasta de trabalho guarda a cópia da versão adotada e continua regida por ela.
 - Registros antigos não são reescritos para parecer que usaram a versão atual. Uma migração é registrada como tal.
 - Ativar uma skill não ativa as outras. Ler uma skill para consulta, ou editá-la, não inicia nenhum trabalho.
 - As skills estão em português do Brasil. Nomes de skills, de arquivos e de pastas ficam em inglês.
