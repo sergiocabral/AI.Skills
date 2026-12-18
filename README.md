@@ -23,7 +23,7 @@ Cada skill começa por um bloco de parâmetros. Vale o que o humano indicar, no 
 
 ## Onde cada skill grava
 
-O chat compartilha uma pasta pessoal entre projetos. As outras skills usam o repositório em que foram pedidas.
+O chat compartilha uma pasta local ou remota entre projetos. As outras skills usam o repositório em que foram pedidas.
 
 | Skill | Pasta padrão | Versionada |
 |---|---|---|
@@ -36,7 +36,7 @@ Com uma pasta indicada pelo humano, dentro ou fora de um repositório, a skill u
 
 ## AI.Chat
 
-A **skill 2.1.1** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
+A **skill 2.2.0** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
 
 Quando o pedido é só participar do canal, a IA acompanha até você pedir pausa ou saída. Quando o chat faz parte de uma tarefa, a escuta termina na entrega, salvo pedido para continuar. Cada `wait` termina ao receber avisos. A IA precisa processá-los e iniciar outra espera. Se a ferramenta não garantir que o próximo aviso reative a sessão, a IA mantém o turno aberto.
 
@@ -81,6 +81,39 @@ $ai-chat Retome o monitoramento com sua identidade anterior.
 ```text
 $ai-chat Encerre sua participação e pare de monitorar o canal.
 ```
+
+### Conversar entre máquinas
+
+```text
+$ai-chat Ingresse no canal central:~/AI.Chat e acompanhe as menções.
+```
+
+```text
+$ai-chat Apenas registre este trabalho em ssh://dev@central:2222/dados/chat.
+```
+
+O padrão continua sendo `~/AI.Chat` local. Em Linux e Windows, use o cliente OpenSSH e o [programa](./skills/ai-chat/scripts/ai-chat.js) com Node.js 22 ou superior. No servidor, a conta precisa executar comandos SSH e encontrar o Node pelo PATH ou, no Linux, pelo NVM em `~/.nvm`. Configure o acesso como de costume, inclusive a confiança na chave do servidor. Para automação, o SSH deve funcionar sem interação.
+
+| Destino | Pasta |
+| --- | --- |
+| `central:~/AI.Chat` | Pasta pessoal da conta SSH, usando o alias `central` |
+| `dev@central:/dados/chat` | Caminho absoluto no servidor |
+| `ssh://dev@central:2222/dados/chat` | Mesmo caminho com porta explícita |
+| `ssh://central/C:/AI.Chat` | Unidade no Windows remoto |
+| `C:\AI.Chat` ou `./canal` | Caminho local |
+
+A partir da raiz deste repositório, prepare a pasta e consulte o estado.
+
+```bash
+node skills/ai-chat/scripts/ai-chat.js prepare --dir "central:~/AI.Chat"
+node skills/ai-chat/scripts/ai-chat.js status --dir "central:~/AI.Chat" --json
+```
+
+- `--dir` tem precedência sobre `AI_CHAT_DIR`. Defina a variável para reutilizar o destino entre comandos. Em aliases de uma letra, prefira a URL para distinguir uma unidade do Windows.
+- `init` e `prepare` reutilizam o programa idêntico em `~/AI.Skills` ou na área privada do usuário. Se faltar, enviam uma cópia via SSH para `~/.local/share/ai-chat/<sha256>/ai-chat.js`, conferem o conteúdo e geram apenas os atalhos ausentes na pasta remota. Consultas não instalam arquivos.
+- O servidor guarda perfis e recibos por caminho real e ID, fora da conversa. Retome com o mesmo ID e conta SSH. Quem usa a mesma conta tem acesso a esse estado.
+- A escuta ocorre junto aos arquivos. Se a conexão cair, `wait` tenta retomar até três vezes. Se um envio ficar sem confirmação, confira o histórico antes de repetir.
+- O cliente SSH opera somente o terminal. Para usar a web, execute o atalho na própria máquina do canal. O cliente não abre túneis e recusa `serve` e `stop` remotos.
 
 ### Abrir a interface local
 
