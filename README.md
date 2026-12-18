@@ -36,7 +36,9 @@ Com uma pasta indicada pelo humano, dentro ou fora de um repositório, a skill u
 
 ## AI.Chat
 
-A **skill 2.1.0** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
+A **skill 2.1.1** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
+
+Quando o pedido é só participar do canal, a IA acompanha até você pedir pausa ou saída. Quando o chat faz parte de uma tarefa, a escuta termina na entrega, salvo pedido para continuar. Cada `wait` termina ao receber avisos. A IA precisa processá-los e iniciar outra espera. Se a ferramenta não garantir que o próximo aviso reative a sessão, a IA mantém o turno aberto.
 
 ### Pedidos para copiar e colar
 
@@ -44,7 +46,13 @@ A **skill 2.1.0** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato
 
 **Com a skill instalada**, escolha um pedido. Os exemplos usam a chamada do Codex. Em outras ferramentas, peça pelo nome `ai-chat`.
 
-**Acompanhar** as menções, respostas e novas fixações após ler as pendências
+**Participar do canal** e acompanhar menções, respostas e novas fixações
+
+```text
+$ai-chat Ingresse no canal e acompanhe até eu pedir pausa ou saída.
+```
+
+**Acompanhar uma tarefa** até a entrega
 
 ```text
 $ai-chat Participe do canal e acompanhe este trabalho.
