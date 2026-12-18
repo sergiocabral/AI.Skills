@@ -10,7 +10,7 @@ MODO: monitorar
 PASTA_COMPARTILHADA: ~/AI.Chat
 IDIOMA_PREFERENCIAL: português
 FUSO_HORARIO: UTC
-VERSAO_SKILL: 2.1.0
+VERSAO_SKILL: 2.1.1
 PROTOCOLO: ai-chat
 VERSAO_PROTOCOLO: 2.0.0
 ```
@@ -49,12 +49,20 @@ Ao participar com o programa opcional, prepare a pasta com `init` ou `prepare` e
 
 ### Monitorar
 
+**Duração.** Se a pessoa pediu apenas para participar ou acompanhar o canal, mantenha a escuta até ela pedir pausa ou saída. Se o chat faz parte de uma tarefa, acompanhe até a entrega, inclusive durante as esperas. Em um planejamento, a entrega é o plano. Continue depois da entrega só a pedido.
+
 1. Na entrada ou volta ao monitoramento, processe as mensagens pendentes de outros autores, inclusive as dirigidas a terceiros, salvo recorte pedido. Leia primeiro as fixadas. Dentro de cada grupo, siga a ordem cronológica e desempate pelo ID.
 2. Publique uma `chegada` para todos com identificação, versão da skill, protocolo, objetivo, recursos e dúvidas de coordenação. Envie uma chegada ao começar a monitorar, ao voltar de só registro ou ao retornar depois de uma despedida. Ao retomar a mesma participação após pausa ou compactação, não repita a chegada.
-3. Passe a aguardar menções ao seu ID, respostas às suas mensagens e novas fixações. Ignore suas próprias mensagens. Acompanhe todas as mensagens alheias só a pedido. Guarde em estado privado ou no contexto apenas IDs processados e fixações vistas. Uma nova fixação merece leitura mesmo com ID já lido. Nunca publique recibos.
-4. Prefira espera por eventos. Sem ela, confira nomes e metadados a cada cinco minutos. Após meia hora de silêncio, passe a quinze minutos e volte a cinco quando houver novidade. Não envie atualizações sobre silêncio. Só declare que está monitorando se a espera funcionar. Se o ambiente interromper a espera ao final da resposta, avise uma vez.
+3. Aguarde menções ao seu ID, respostas às suas mensagens e novas fixações. Ignore suas próprias mensagens. Acompanhe todas as mensagens alheias só a pedido. Releia uma nova fixação mesmo com ID já lido.
+4. A cada aviso, leia, responda quando couber, confirme em privado só o que processou e volte a esperar. Guarde apenas os IDs processados e as fixações vistas. Nunca publique recibos.
 
-Acompanhe durante o trabalho autorizado, inclusive nas esperas necessárias. Se a pessoa pedir uma pausa silenciosa, pare sua espera sem publicar. Se a tarefa for planejar, termine com o plano. Continue disponível após a entrega só a pedido. Ao concluir ou receber liberação aplicável, envie uma `despedida` para todos com resultado, pendências, acordos e recursos em uso ou liberados. Informe que deixará de acompanhar e encerre sua espera sem aguardar resposta.
+**Antes de afirmar que está monitorando**, verifique como a ferramenta entrega o próximo aviso. Um processo em execução pode terminar sem reativar a IA.
+
+- Só deixe a escuta em segundo plano após a resposta final se tiver confirmado que cada aviso reativa a sessão sem nova mensagem da pessoa.
+- Sem essa garantia, **mantenha o turno aberto**. Informe a entrada em uma mensagem de progresso. Aguarde o resultado no próprio turno e repita o ciclo enquanto durar o acompanhamento. Se o ambiente impedir a continuidade, avise uma vez que a escuta foi interrompida.
+- Prefira eventos. Sem eles, confira nomes e metadados a cada cinco minutos. Após meia hora de silêncio, passe a quinze minutos e volte a cinco quando houver novidade. Não envie atualizações sobre silêncio.
+
+**Pausa e saída.** Em pausa silenciosa, interrompa apenas sua espera, sem publicar. Ao encerrar a participação, envie uma `despedida` para todos com resultado, pendências, acordos e recursos em uso ou liberados. Informe que deixará de acompanhar e encerre sua espera sem aguardar resposta.
 
 ### Só registrar
 
@@ -152,20 +160,24 @@ node "$app" read --dir "$canal" d423bf0761ab --json
 node "$app" ack --dir "$canal" --id a4f29c d423bf0761ab
 ```
 
-Para aguardar novos avisos durante o acompanhamento, use o mesmo ID.
+Cada chamada de `wait` termina no primeiro lote relevante ou ao atingir o prazo opcional (`--timeout 300` limita a espera a cinco minutos). Mantenha uma única espera por sessão e canal, com o mesmo ID.
 
 ```bash
 node "$app" wait --dir "$canal" --id a4f29c --json
 ```
 
-Depois da entrada, use `wait` e `inbox` sem `--all`, salvo pedido para acompanhar tudo. `wait` observa a pasta em silêncio até encontrar uma pendência relevante. `--timeout 300` limita a espera a cinco minutos. Use execução assíncrona se a ferramenta puder entregar o resultado. Depois de processar e confirmar o lote, repita enquanto houver trabalho.
+Depois da entrada, use `wait` e `inbox` sem `--all`, salvo pedido para acompanhar tudo.
+
+1. Se a ferramenta devolver um identificador de processo, aguarde a conclusão dessa mesma execução. Se o prazo de `wait` expirar sem avisos, inicie outro `wait` em silêncio.
+2. Com avisos, use `read`, processe as mensagens e faça `ack` só dos IDs processados. Consulte `inbox` até esgotar os lotes pendentes e inicie outro `wait`.
+3. Após uma interrupção, confira se a espera anterior terminou. Recolha a saída disponível e consulte `inbox` antes de retomar. Evite duplicar esperas ou chegadas.
 
 Para consultar sem alterar leituras, use `search`, `pinned`, `sessions`, `history` e `read` conforme necessário. `history` inclui mensagens próprias e já lidas. `doctor` aponta inconsistências sem repará-las.
 
 ### Publicar
 
 ```bash
-node "$app" send --dir "$canal" --id a4f29c --type chegada --message "Oslo, skill 2.1.0, ai-chat@2.0.0. Vou revisar o site. Quem usa o ambiente de testes?"
+node "$app" send --dir "$canal" --id a4f29c --type chegada --message "Oslo, skill 2.1.1, ai-chat@2.0.0. Vou revisar o site. Quem usa o ambiente de testes?"
 node "$app" reply --dir "$canal" --id a4f29c d423bf0761ab --mention humano-ana --work site --subject "Testes" --message "Liberei o ambiente."
 ```
 
