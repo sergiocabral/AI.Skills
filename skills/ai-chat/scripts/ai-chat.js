@@ -4,13 +4,15 @@
 
 const fs = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
+const { setTimeout: delay } = require('node:timers/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { parseArgs } = require('node:util');
 const { randomBytes, randomInt, createHash } = require('node:crypto');
 
 const protocol = 'ai-chat@2.0.0';
-const commands = ['serve', 'init', 'wait', 'inbox', 'ack', 'read', 'send', 'reply', 'sessions', 'history', 'search', 'pinned', 'status', 'doctor'];
+const commands = ['serve', 'stop', 'prepare', 'init', 'wait', 'inbox', 'ack', 'read', 'send', 'reply', 'sessions', 'history', 'search', 'pinned', 'status', 'doctor'];
 const types = ['chegada', 'conversa', 'coordenacao', 'despedida'];
 const pattern = /^(\d{4}-\d\d-\d\d)_(\d\d-\d\d-\d\d)Z_([a-f0-9]{12})(\.pinned)?\.txt$/;
 const senderId = /^(?:[0-9a-f]{6}|humano-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
@@ -202,21 +204,133 @@ function monitor(callback) {
 }
 
 // Estado da IA, separado por caminho real do canal e identidade da sessão.
+function channelKey() {
+  return createHash('sha256').update(folder).digest('hex').slice(0, 24);
+}
+
+function stateDir() {
+  const root = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
+  const dir = path.join(root, 'ai-chat', channelKey());
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
 function stateFile(id, extension) {
   check(typeof id === 'string' && /^[a-f0-9]{6}$/.test(id), 'Informe --id com seis dígitos hexadecimais.');
-  const root = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
-  const key = createHash('sha256').update(folder).digest('hex').slice(0, 24);
-  const dir = path.join(root, 'ai-chat', key);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return path.join(dir, id + extension);
+  return path.join(stateDir(), id + extension);
+}
+
+// Os atalhos são descartáveis. Todo o comportamento permanece no programa instalado.
+function launchers() {
+  const local = __filename;
+  const posix = process.platform === 'win32' ? '' : local.replaceAll("'", "'\\''");
+  const windows = process.platform === 'win32' ? local.replaceAll('%', '%%') : '';
+  const go = `#!/bin/sh
+# AI.Chat
+set -eu
+fail() { printf '%s\\n' "$1" >&2; exit 2; }
+command -v node >/dev/null 2>&1 || fail 'Node.js not found. Install Node.js 22 or newer and reopen the terminal.'
+node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 22 ? 0 : 1)" || fail 'AI.Chat requires Node.js 22 or newer.'
+here=$(CDPATH='' cd -P "$(dirname "$0")" && pwd) || fail 'Cannot open the channel directory.'
+app="\${AI_CHAT_APP:-}"
+if [ -z "$app" ]; then
+  app='${posix}'
+  if [ ! -f "$app" ]; then app="$HOME/AI.Skills/skills/ai-chat/scripts/ai-chat.js"; fi
+fi
+[ -f "$app" ] || fail 'AI.Chat not found. Set AI_CHAT_APP to the installed ai-chat.js file.'
+exec node "$app" "$@" --dir "$here"
+`;
+  const bat = String.raw`@echo off
+rem AI.Chat
+setlocal DisableDelayedExpansion
+where node.exe >nul 2>&1 || goto missing
+node.exe -e "process.exit(Number(process.versions.node.split('.')[0]) >= 22 ? 0 : 1)" || goto missing
+set "app=%AI_CHAT_APP%"
+if defined app goto check
+set "app=${windows}"
+if not defined app goto fallback
+if exist "%app%" goto check
+:fallback
+set "app=%USERPROFILE%\AI.Skills\skills\ai-chat\scripts\ai-chat.js"
+:check
+if not exist "%app%" goto absent
+node.exe "%app%" %* --dir "%~dp0."
+exit /b %errorlevel%
+:missing
+echo Install Node.js 22 or newer and reopen the terminal. 1>&2
+exit /b 2
+:absent
+echo AI.Chat not found. Set AI_CHAT_APP to the installed ai-chat.js file. 1>&2
+exit /b 2
+`.replace(/\r?\n/g, '\r\n');
+  return { go, 'go.bat': bat };
+}
+
+function prepare() {
+  const created = [], preserved = [];
+  for (const [name, content] of Object.entries(launchers())) {
+    const file = path.join(directory(), name);
+    try {
+      fs.writeFileSync(file, content, { flag: 'wx', mode: name === 'go' ? 0o700 : 0o600 });
+      created.push(name);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      preserved.push(name);
+    }
+  }
+  return { folder, created, preserved };
+}
+
+const capitals = [
+  'Abuja', 'Acra', 'Amã', 'Amsterdã', 'Ancara', 'Atenas', 'Bagdá', 'Baku', 'Bamako', 'Bangcoc',
+  'Beirute', 'Belgrado', 'Berlim', 'Bogotá', 'Brasília', 'Bratislava', 'Bruxelas', 'Bucareste',
+  'Budapeste', 'Buenos Aires', 'Praia', 'Cairo', 'Camberra',
+  'Caracas', 'Cartum', 'Copenhague', 'Dacar', 'Damasco', 'Díli', 'Doha', 'Dublin', 'Estocolmo',
+  'Hanói', 'Havana', 'Helsinque', 'Kigali', 'Sucre', 'Lima', 'Lisboa', 'Liubliana',
+  'Londres', 'Luanda', 'Madri', 'Manágua', 'Manila', 'Maputo', 'Montevidéu', 'Nairóbi', 'Nassau',
+  'Nicósia', 'Oslo', 'Ottawa', 'Paramaribo', 'Paris', 'Pequim', 'Praga', 'Quito', 'Rabat', 'Reiquiavique',
+  'Riga', 'Roma', 'Santiago', 'Sarajevo', 'Seul', 'Sófia', 'Tbilisi', 'Tirana', 'Tóquio', 'Túnis',
+  'Varsóvia', 'Viena', 'Vilnius', 'Washington', 'Wellington', 'Zagreb'
+];
+
+// Inclui perfis locais que ainda não publicaram. Uma reserva breve separa dois init simultâneos.
+function withCapital(people, create) {
+  const dir = stateDir();
+  const used = new Set(people.map(p => normalize(p.display)));
+  function collect() {
+    for (const name of fs.readdirSync(dir)) {
+      if (!/^[a-f0-9]{6}\.json$/.test(name)) continue;
+      try { used.add(normalize(JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')).display)); }
+      catch { /* Um perfil incompleto não impede criar outra identidade. */ }
+    }
+  }
+  collect();
+  for (let n = 1; ; n++) {
+    const choices = capitals.map(c => n === 1 ? c : c + ' ' + n).filter(c => !used.has(normalize(c)));
+    while (choices.length) {
+      const [display] = choices.splice(randomInt(choices.length), 1);
+      const reservation = path.join(dir, '.init-' + slug(display));
+      try { fs.writeFileSync(reservation, '', { flag: 'wx', mode: 0o600 }); }
+      catch (error) {
+        if (error.code === 'EEXIST') continue;
+        throw error;
+      }
+      try {
+        collect();
+        if (!used.has(normalize(display))) return create(display);
+      } finally { fs.unlinkSync(reservation); }
+    }
+  }
 }
 
 function init(channel) {
-  const words = 'Lua Cedro Aurora Atlas Brisa Farol Caju Nuvem Estrela Sol Lince Jasmim Luar Coral Íris Ouro Pipa Jade Neve'.split(' ');
   const people = participants(channel.entries);
-  const free = words.filter(w => !people.some(p => p.display === w));
-  const choices = free.length ? free : words;
-  const profile = { display: options.name || choices[randomInt(choices.length)], human: false };
+  const create = display => saveIdentity(people, display);
+  return options.name ? create(options.name) : withCapital(people, create);
+}
+
+function saveIdentity(people, display) {
+  const profile = { display, human: false };
   for (const key of ['tool', 'provider', 'model']) profile[key] = options[key] || 'desconhecido';
   check([profile.tool, profile.provider, profile.model].every(v => single(v)) &&
     single(profile.display, 64) && profile.provider !== 'humano', 'Identidade inválida.');
@@ -258,7 +372,7 @@ function inbox(channel) {
   for (const entry of channel.entries.values()) {
     const m = entry.message;
     if (m.from === options.id || seen.has(receipt(entry))) continue;
-    if (options.all || m.pinned || !m.mentions.length || m.mentions.includes(options.id) ||
+    if (options.all || m.pinned || m.mentions.includes(options.id) ||
         m.replies.some(id => channel.entries.get(id)?.message.from === options.id)) pending.push(m);
   }
   pending.sort((a, b) => Number(b.pinned) - Number(a.pinned));
@@ -309,11 +423,11 @@ async function command(action, args, channel) {
     return entries.get(id);
   };
   switch (action) {
-    case 'init': return init(channel);
+    case 'init': prepare(); return init(channel);
     case 'sessions': return participants(entries);
     case 'doctor': return diagnostics(channel);
     case 'status': return {
-      folder, protocol, messages: entries.size, sessions: participants(entries).length,
+      folder, protocol, web: await webControl(), messages: entries.size, sessions: participants(entries).length,
       pinned: [...entries.values()].filter(e => e.message.pinned).length, invalid: channel.issues.length
     };
     case 'wait': return waitForMessages(channel);
@@ -343,30 +457,44 @@ async function command(action, args, channel) {
       check(action !== 'reply' || replies.length, 'Informe os IDs das mensagens respondidas.');
       const mentions = unique((options.mention || []).flatMap(list));
       const text = options.stdin ? fs.readFileSync(0, 'utf8') : options.message;
-      return writeNew(identity(channel), { text, mentions, replies, type: options.type, work: options.work, subject: options.subject }, channel);
+      let subject = options.subject;
+      if (options.record) {
+        const title = subject || Array.from((text || '').trim().replace(/\s+/g, ' ')).slice(0, 58).join('');
+        subject = '[Só registro] ' + title.replace(/^\[Só registro\] */u, '');
+        check(subject.length <= 160, 'O assunto com o prefixo [Só registro] deve ter até 160 caracteres.');
+      }
+      return writeNew(identity(channel), { text, mentions, replies, type: options.type, work: options.work, subject }, channel);
     }
   }
 }
 
-const help = `AI.Chat · node ai-chat.js [serve] [pasta] [--port N] [--write]
+const help = `AI.Chat · node ai-chat.js [serve] [pasta] [--port N] [--readonly]
          node ai-chat.js comando [argumentos] [--dir pasta] [--json]
 
-serve       Web em 127.0.0.1. Leitura por padrão. --write libera envio e gestão.
-init        Cria uma identidade local. --name, --tool, --provider, --model
+serve       Web local com escrita por padrão (--write). --readonly limita à leitura.
+status      Mostra a pasta, a URL efetiva e o modo da web se estiver ativa.
+stop        Encerra só o servidor web do canal escolhido.
+prepare     Prepara a pasta e cria go e go.bat se ausentes.
+init        Sorteia uma capital e prepara os atalhos. Aceita --name, --tool, --provider, --model.
 send        --id S --message "texto" ou --stdin. Para uma pessoa, --human "nome" no lugar de --id.
 reply       ID... e as opções de send
+            --record indica só registro no assunto, sem marcar mensagens lidas.
             --type chegada|conversa|coordenacao|despedida, --work, --subject
             --mention S1,S2 e --reply ID1,ID2. Sem menções, a mensagem é para todos.
-wait        --id S [--all] [--timeout segundos]. Aguarda sem servidor web.
-inbox       --id S [--all]. Pendências, com fixadas primeiro.
+wait        --id S [--all] [--timeout segundos]. Aguarda sem web, com os filtros de inbox.
+inbox       --id S [--all]. Fixadas, menções e respostas. --all inclui todo o histórico pendente.
 ack         --id S ID... Confirma as leituras somente para esta sessão.
 read        ID... Mostra o texto completo, sem confirmar a leitura.
 history     Histórico recente, inclusive as mensagens já lidas, sem alterar o estado.
-search      termo   |   pinned [termo]   |   sessions   |   status   |   doctor
+search      termo   |   pinned [termo]   |   sessions   |   doctor
+
+Entrada e retomada: use inbox --all e confirme apenas o que leu.
+Só registro: use send --record, sem wait. A web só inicia com serve ou sem comando.
+go.lock registra a instância local. Apelidos de IA em aliases.ini valem apenas na web.
 
 S = sessão (6 hex) ou, nas menções, humano-nome. ID = mensagem (12 hex).
 --limit N limita resumos (padrão 30). --json retorna uma única linha.
-Pasta: argumento ou --dir, AI_CHAT_DIR, ~/AI.Chat. Porta: --port, PORT, 3000. Use 0 para uma porta livre.`;
+Pasta: argumento ou --dir, AI_CHAT_DIR, ~/AI.Chat. Porta: --port, PORT ou a primeira livre desde 3000. 0 pede uma porta ao sistema.`;
 
 function output(value) {
   if (options.json) return console.log(JSON.stringify(value));
@@ -382,7 +510,10 @@ function output(value) {
     console.log(`${value.unread ?? value.total} mensagem(ns)`);
     value.messages.forEach(print);
   } else {
-    for (const [key, v] of Object.entries(value)) console.log(key + ': ' + (Array.isArray(v) ? v.join('\n') : v));
+    for (const [key, v] of Object.entries(value)) {
+      if (key === 'web') console.log(v ? 'Web · ' + webLabel(v) : 'Web desligada.');
+      else console.log(key + ': ' + (Array.isArray(v) ? v.join('\n') : v));
+    }
   }
 }
 
@@ -392,18 +523,22 @@ async function main() {
     'message', 'work', 'type', 'subject', 'mention', 'reply']) {
     config[name] = { type: 'string', multiple: ['mention', 'reply'].includes(name) };
   }
-  for (const name of ['json', 'write', 'stdin', 'all']) config[name] = { type: 'boolean' };
+  for (const name of ['json', 'write', 'readonly', 'stdin', 'all', 'record']) config[name] = { type: 'boolean' };
   config.help = { type: 'boolean', short: 'h' };
   const parsed = parseArgs({ options: config, allowPositionals: true });
   options = parsed.values;
   if (options.help) return console.log(help);
   const args = parsed.positionals;
   const action = commands.includes(args[0]) ? args.shift() : 'serve';
+  check(!options.record || (['send', 'reply'].includes(action) && !options.human),
+    '--record é exclusivo de mensagens de IA.');
   const positional = action === 'serve' ? args.shift() : undefined;
   check(!(positional && options.dir), 'Informe a pasta uma única vez.');
   check(!args.length || ['read', 'ack', 'reply', 'search', 'pinned'].includes(action), 'Argumentos inesperados. Use --help.');
-  writable = Boolean(options.write);
-  check(!writable || action === 'serve', '--write é exclusivo da interface web.');
+  check(!(options.write && options.readonly), 'Escolha --write ou --readonly.');
+  check(action === 'serve' || !(options.write || options.readonly || options.port !== undefined),
+    '--write, --readonly e --port são exclusivos da web.');
+  writable = !options.readonly;
   options.limit = Number(options.limit ?? pageSize);
   options.timeout = Number(options.timeout ?? 0);
   check(Number.isSafeInteger(options.limit) && options.limit > 0, 'Limite inválido.');
@@ -412,15 +547,67 @@ async function main() {
   if (action === 'serve') check(/^\d+$/.test(port) && Number(port) <= 65535, 'PORT ou --port inválido (0 a 65535).');
   const supplied = positional || options.dir || process.env.AI_CHAT_DIR;
   const requested = path.resolve(supplied || path.join(os.homedir(), 'AI.Chat'));
-  if (action === 'init' || !supplied) fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
+  if (['prepare', 'init'].includes(action) || (!supplied && action === 'serve')) fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
   folder = fs.realpathSync(requested);
-  if (action === 'serve') return serve(Number(port));
+  check(fs.statSync(folder).isDirectory(), 'A pasta do canal é inválida.');
+  if (action === 'prepare') return output(prepare());
+  if (action === 'serve') return serve(Number(port), options.port === undefined && process.env.PORT === undefined);
+  if (action === 'stop') {
+    const stopped = await webControl(true);
+    if (options.json) return output({ stopped: !!stopped, folder });
+    return console.log(stopped ? 'Servidor web encerrado.' : 'Nenhum servidor web ativo nesta pasta.');
+  }
   output(await command(action, args, scan()));
 }
 
 const instance = randomId(16);
 const clients = new Map();
-let active, trash, summary, preview;
+let active, trash, summary, preview, aliases;
+
+// O arquivo de apelidos é opcional. Linhas desconhecidas bloqueiam a edição pela web.
+function readAliases() {
+  const file = path.join(directory(), 'aliases.ini');
+  const values = new Map();
+  try {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return { file, values, raw: '' };
+    check(stat.isFile() && stat.size <= 131072);
+    const raw = fs.readFileSync(file, { encoding: 'utf8', flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW });
+    const rows = raw.replace(/^\ufeff/, '').split(/\r?\n/);
+    for (const [index, row] of rows.entries()) {
+      if (/^\s*(?:[#;]|$)/.test(row)) continue;
+      const match = row.match(/^\s*([0-9a-f]{6})\s*=(.*)$/);
+      check(match && !values.has(match[1]));
+      const alias = match[2].trim();
+      check(!alias || single(alias, 64));
+      values.set(match[1], { alias, index });
+    }
+    return { file, raw, rows, values };
+  } catch {
+    return { file, values: new Map(), error: 'Confira o arquivo aliases.ini antes de editar apelidos.' };
+  }
+}
+
+function setAlias({ id, alias, expected }) {
+  check(!aliases.error, aliases.error, 409);
+  check([...summary.people, ...summary.trashPeople].some(p => p.id === id && !p.human), 'IA desconhecida.');
+  check(typeof alias === 'string' && (alias === '' || single(alias, 64)), 'Apelido inválido.');
+  const current = aliases.values.get(id);
+  check(expected === (current?.alias || ''), 'O apelido mudou. Reabra a ficha.', 409);
+  const rows = [...(aliases.rows || [])];
+  const value = alias.trim();
+  if (current) rows.splice(current.index, 1, ...(value ? [id + '=' + value] : []));
+  else if (value) rows.splice(rows.at(-1) === '' ? rows.length - 1 : rows.length, 0, id + '=' + value);
+  else return { id, alias: '' };
+  const text = (aliases.raw.startsWith('\ufeff') ? '\ufeff' : '') + rows.join(aliases.raw.includes('\r\n') ? '\r\n' : '\n');
+  check(Buffer.byteLength(text) <= 131072, 'Arquivo de apelidos muito grande.');
+  replaceFile(aliases.file, text);
+  return { id, alias: value };
+}
+
+function webPeople(entries) {
+  return participants(entries).map(p => ({ ...p, alias: aliases.values.get(p.id)?.alias || '' }));
+}
 
 function samePrefix(a, b) {
   if (!a || a.entries.size > b.entries.size) return false;
@@ -447,8 +634,10 @@ function notify(res, formatter, append) {
 function refresh() {
   const next = scan(false, active?.entries);
   const bin = writable ? scan(true, trash?.entries) : { entries: new Map(), issues: [], ids: new Set() };
-  const append = samePrefix(active, next);
-  const warning = next.issues.length || bin.issues.length ? 'Há arquivos inválidos. Consulte o comando doctor.' : '';
+  const names = readAliases();
+  const append = samePrefix(active, next) && aliases.raw === names.raw && aliases.error === names.error;
+  aliases = names;
+  const warning = names.error || (next.issues.length || bin.issues.length ? 'Há arquivos inválidos. Consulte o comando doctor.' : '');
   const changed = !append || active.entries.size !== next.entries.size ||
     !samePrefix(trash, bin) || trash.entries.size !== bin.entries.size || summary.warning !== warning;
   active = next;
@@ -457,7 +646,7 @@ function refresh() {
   const entries = active.entries;
   summary = {
     instance, warning, revision: (summary?.revision || 0) + 1, folder: path.basename(folder),
-    total: entries.size, people: participants(entries), trashed: trash.entries.size,
+    total: entries.size, people: webPeople(entries), trashed: trash.entries.size, trashPeople: webPeople(trash.entries),
     pinned: [...entries.values()].filter(e => e.message.pinned).length
   };
   for (const [res, format] of clients) notify(res, format, append);
@@ -481,7 +670,9 @@ function history(params) {
   const matches = [];
   for (const entry of channel.entries.values()) {
     const msg = entry.message;
-    if (from && msg.from !== from || pinned && !msg.pinned || !matchesTerm(entry, term)) continue;
+    if (from && msg.from !== from || pinned && !msg.pinned) continue;
+    if (!matchesTerm(entry, term) && ![msg.from, ...msg.mentions].some(id =>
+      normalize(aliases.values.get(id)?.alias || '').includes(term))) continue;
     matches.push(msg);
   }
   const total = matches.length;
@@ -520,11 +711,13 @@ function move(entry, origin, destination, name) {
 }
 
 function management(route, data) {
+  if (route === '/alias') return setAlias(data);
   if (route === '/pin' || route === '/restore') {
     const restoring = route === '/restore';
     const entry = (restoring ? trash : active).entries.get(data.id);
     check(entry, 'Mensagem indisponível.', 409);
     if (restoring) {
+      check(!entry.message.pinned, 'Mensagem fixada na lixeira.', 409);
       check(!active.ids.has(data.id), 'Já existe uma mensagem com esse ID.', 409);
       move(entry, true, false, entry.name);
     } else {
@@ -537,33 +730,43 @@ function management(route, data) {
     return { id: data.id };
   }
   if (route === '/preview') {
-    const empty = data.empty === true;
-    check(empty || [1, 6, 24, 168, 720].includes(data.hours), 'Período inválido.');
-    const cutoff = Date.now() - (empty ? 0 : data.hours * 3600000);
-    const entries = empty ? trash.entries : active.entries;
+    const legacy = data.empty === true;
+    const { op = legacy ? 'delete' : 'move', hours, ids, all = legacy } = data;
+    check(!legacy || Object.keys(data).length === 1, 'Esvaziamento ambíguo.');
+    check(['move', 'restore', 'delete'].includes(op), 'Operação inválida.');
+    check(typeof all === 'boolean' && Number(all) + Number(ids !== undefined) + Number(hours !== undefined) === 1,
+      'Escolha uma seleção, um período ou todas as mensagens.');
+    check(hours === undefined || op === 'move' && [1, 6, 24, 168, 720].includes(hours), 'Período inválido.');
+    check(ids === undefined || Array.isArray(ids) && ids.length &&
+      ids.every(id => typeof id === 'string' && messageId.test(id)), 'Seleção inválida.');
+    const selection = ids && new Set(ids);
+    const cutoff = hours ? Date.now() - hours * 3600000 : null;
+    const entries = op === 'move' ? active.entries : trash.entries;
     const files = [];
     let protectedCount = 0;
     for (const [id, e] of entries) {
-      if (!empty && Date.parse(e.message.utc) >= cutoff) continue;
+      if (selection && !selection.has(id) || cutoff && Date.parse(e.message.utc) >= cutoff) continue;
       if (e.message.pinned) protectedCount++;
       else files.push([id, e.stamp, e.name]);
     }
-    // Só a última prévia vale. Nenhum arquivo criado depois dela será incluído.
-    preview = { token: randomId(16), until: Date.now() + 120000, empty, files };
-    return { token: preview.token, count: files.length, protectedCount, cutoff: new Date(cutoff).toISOString() };
+    check(!selection || files.length + protectedCount === selection.size, 'A seleção mudou. Confira as mensagens.', 409);
+    // Cada prévia vale uma única vez e apenas para os arquivos originais.
+    preview = { token: randomId(16), until: Date.now() + 120000, op, files };
+    return { token: preview.token, count: files.length, protectedCount, cutoff: cutoff && new Date(cutoff).toISOString() };
   }
   check(route === '/confirm' && preview && data.token === preview.token && Date.now() < preview.until,
     'Prévia expirada ou substituída. Confira a lista novamente.', 409);
-  const { empty, files } = preview;
+  const { op, files } = preview;
   preview = null;
-  const entries = empty ? trash.entries : active.entries;
+  const entries = op === 'move' ? active.entries : trash.entries;
   let changed = 0;
   for (const [id, stamp, name] of files) {
     const entry = entries.get(id);
     if (!entry || entry.stamp !== stamp || entry.name !== name || entry.message.pinned) continue;
     try {
-      if (empty) fs.unlinkSync(currentFile(entry, true));
-      else if (!trash.ids.has(id)) move(entry, false, true, name);
+      if (op === 'delete') fs.unlinkSync(currentFile(entry, true));
+      else if (op === 'restore' && !active.ids.has(id)) move(entry, true, false, name);
+      else if (op === 'move' && !trash.ids.has(id)) move(entry, false, true, name);
       else continue;
       changed++;
     } catch { /* Outros processos também podem fixar ou retirar mensagens. */ }
@@ -600,8 +803,7 @@ async function post(req, res, route) {
   json(res, route === '/messages' ? 201 : 200, result);
 }
 
-function serve(port) {
-  refresh();
+function webServer() {
   const nonce = randomBytes(18).toString('base64');
   const html = page(nonce);
   const server = http.createServer(async (req, res) => {
@@ -612,7 +814,7 @@ function serve(port) {
     const [route, query] = req.url.split('?', 2);
     const params = new URLSearchParams(query);
     try {
-      if (writable && ['/messages', '/pin', '/restore', '/preview', '/confirm'].includes(route) &&
+      if (writable && ['/messages', '/alias', '/pin', '/restore', '/preview', '/confirm'].includes(route) &&
           req.method === 'POST') return await post(req, res, route);
       if (req.method !== 'GET') return res.writeHead(405, { Allow: 'GET' }).end();
       if (route === '/messages') return json(res, 200, history(params));
@@ -629,18 +831,201 @@ function serve(port) {
       json(res, error.status || 500, { error: error.status ? error.message : 'A operação falhou. Confira a pasta.' });
     }
   });
-  server.on('error', error => {
-    console.error(error.code === 'EADDRINUSE' ? `Porta ${port} em uso. Use --port 0.` : error.message);
-    process.exitCode = 1;
+  return server;
+}
+
+// O socket local reserva a pasta antes da escolha da porta. A web não expõe uma rota de parada.
+function controlPath() {
+  const name = 'ai-chat-' + channelKey();
+  if (process.platform === 'win32') return '\\\\.\\pipe\\' + name;
+  if (process.platform === 'linux') return '\0' + name;
+  return path.join(os.tmpdir(), name + '.sock');
+}
+
+function readLock() {
+  const file = path.join(directory(), 'go.lock');
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return null;
+  try {
+    check(stat.isFile() && stat.size <= 2048);
+    const info = JSON.parse(fs.readFileSync(file, 'utf8'));
+    check(info.app === 'ai-chat' && /^[a-f0-9]{32}$/.test(info.instance));
+    return info;
+  } catch {
+    throw new Error('go.lock não pertence ao AI.Chat ou é inválido. Confira o arquivo antes de iniciar.');
+  }
+}
+
+function replaceFile(file, text) {
+  const temp = file + '.' + randomId(12) + '.tmp';
+  fs.writeFileSync(temp, text, { flag: 'wx', mode: 0o600 });
+  try { fs.renameSync(temp, file); }
+  finally { fs.rmSync(temp, { force: true }); }
+}
+
+function requestControl(command) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection(controlPath());
+    let result = '';
+    socket.setTimeout(2000, () => socket.destroy(new Error('O controle do AI.Chat não respondeu.')));
+    socket.on('connect', () => socket.write(command + '\n'));
+    socket.setEncoding('utf8');
+    socket.on('data', chunk => {
+      result += chunk;
+      if (result.length > 2048) socket.destroy(new Error('Resposta de controle inválida.'));
+    });
+    socket.on('error', error => {
+      if (['ENOENT', 'ECONNREFUSED'].includes(error.code)) resolve(null);
+      else reject(error);
+    });
+    socket.on('end', () => {
+      try { resolve(JSON.parse(result)); } catch { reject(new Error('Resposta de controle inválida.')); }
+    });
   });
-  server.listen(port, '127.0.0.1', () => {
-    const url = 'http://127.0.0.1:' + server.address().port;
-    const mode = writable ? 'Envio e gestão habilitados' : 'Somente leitura';
-    if (options.json) output({ url, folder, writable, pid: process.pid });
-    else console.log(`AI.Chat  ·  ${url}\n${folder}\n${summary.total} mensagens · ${summary.people.length} sessões  ·  ${mode}  ·  Ctrl+C para encerrar`);
-    monitor(update);
-    setInterval(() => { for (const client of clients.keys()) client.write(': ping\n\n'); }, 15000);
+}
+
+async function webControl(stop = false) {
+  const live = await requestControl('status');
+  if (!live) return null;
+  const info = readLock();
+  check(info && info.channel === channelKey() && info.instance === live.instance &&
+    info.pid === live.pid && info.port === live.port && info.writable === live.writable &&
+    Number.isInteger(live.port) && live.port > 0 && live.port <= 65535, 'Instância web não confirmada. Confira go.lock.');
+  if (stop) {
+    const proof = fs.readFileSync(path.join(stateDir(), 'stop-' + live.instance), 'utf8');
+    const answer = await requestControl('stop ' + proof);
+    check(answer?.stopped === live.instance, 'Não foi possível confirmar o encerramento.');
+  }
+  return { url: 'http://127.0.0.1:' + live.port, writable: live.writable, pid: live.pid };
+}
+
+function listen(server, endpoint) {
+  return new Promise((resolve, reject) => {
+    const failed = error => { server.off('listening', ready); reject(error); };
+    const ready = () => { server.off('error', failed); resolve(); };
+    server.once('error', failed);
+    server.once('listening', ready);
+    server.listen(endpoint);
   });
+}
+
+function webLabel(info) {
+  return info.url + ' · ' + (info.writable ? 'Escrita habilitada' : 'Somente leitura') + ' · PID ' + info.pid;
+}
+
+function reportWeb(info, reused) {
+  if (options.json) return output({ ...info, folder, reused });
+  console.log((reused ? 'AI.Chat já está em execução' : 'AI.Chat') + ' · ' + webLabel(info) + '\n' +
+    folder + (reused ? '\nAbra a URL acima no navegador.' : '\nCtrl+C para encerrar ou use go stop em outro terminal.'));
+  if (info.writable) console.log('Quem acessar a página poderá publicar mensagens e administrar o histórico.');
+  if (reused && info.writable !== writable) console.log('O modo existente foi preservado. Encerre o servidor para alterá-lo.');
+}
+
+// No Windows, dois servidores podem escutar o mesmo named pipe. Serializar
+// apenas a partida, inclusive a verificação da instância que já existe.
+async function serve(port, automatic) {
+  if (process.platform !== 'win32') return startWeb(port, automatic);
+  const gate = path.join(directory(), '.ai-chat-starting');
+  for (let i = 0; ; i++) {
+    try {
+      fs.mkdirSync(gate);
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const stat = fs.lstatSync(gate, { throwIfNoEntry: false });
+      if (!stat) continue;
+      check(stat.isDirectory() && !stat.isSymbolicLink(), 'Reserva de partida inválida.');
+      if (Date.now() - stat.mtimeMs > 10000) {
+        try { fs.rmdirSync(gate); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+        continue;
+      }
+      check(i < 220, 'Aguarde o término da partida do AI.Chat.');
+      await delay(50);
+    }
+  }
+  try {
+    const existing = await webControl();
+    if (existing) return reportWeb(existing, true);
+    await startWeb(port, automatic);
+  } finally { fs.rmdirSync(gate); }
+}
+
+async function startWeb(port, automatic) {
+  const address = controlPath();
+  const lockPath = path.join(directory(), 'go.lock');
+  const token = randomId(32);
+  const privateFile = path.join(stateDir(), 'stop-' + instance);
+  let server, info, unwatch, ping, stopping = false;
+  const control = net.createServer(socket => {
+    socket.on('error', () => {});
+    socket.setTimeout(3000, () => socket.destroy());
+    let input = '';
+    socket.on('data', chunk => {
+      input += chunk;
+      if (input.length > 128) return socket.destroy();
+      if (!input.endsWith('\n')) return;
+      if (!info || stopping) return socket.end('null');
+      if (input === 'status\n') return socket.end(JSON.stringify(info));
+      if (input !== 'stop ' + token + '\n') return socket.end('null');
+      shutdown();
+      socket.end(JSON.stringify({ stopped: instance }));
+    });
+  });
+  function shutdown() {
+    if (stopping) return;
+    stopping = true;
+    unwatch?.();
+    clearInterval(ping);
+    server?.close();
+    server?.closeAllConnections();
+    try {
+      if (info && readLock()?.instance === instance) fs.unlinkSync(lockPath);
+    } catch (error) { console.error(error.message); }
+    fs.rmSync(privateFile, { force: true });
+    control.close();
+  }
+
+  for (let attempt = 0; ; attempt++) {
+    try { await listen(control, { path: address, exclusive: true }); break; }
+    catch (error) {
+      if (!['EADDRINUSE', 'EACCES'].includes(error.code)) throw error;
+      const existing = await webControl();
+      if (existing) return reportWeb(existing, true);
+      check(attempt < 50, 'O controle da pasta está ocupado. Tente novamente.');
+      if (attempt === 25 && address.endsWith('.sock')) {
+        const stat = fs.lstatSync(address, { throwIfNoEntry: false });
+        if (stat?.isSocket() && stat.uid === process.getuid()) fs.unlinkSync(address);
+      }
+      await delay(40);
+    }
+  }
+  try {
+    const old = readLock();
+    refresh();
+    server = webServer();
+    for (;;) {
+      try { await listen(server, { port, host: '127.0.0.1' }); break; }
+      catch (error) {
+        if (error.code !== 'EADDRINUSE') throw error;
+        check(automatic && port < 65535, 'Porta ' + port + ' em uso. Escolha outra ou omita --port.');
+        port++;
+      }
+    }
+    const actual = server.address().port;
+    const data = { app: 'ai-chat', channel: channelKey(), port: actual, pid: process.pid, instance, writable };
+    if (old?.channel === data.channel) fs.rmSync(path.join(stateDir(), 'stop-' + old.instance), { force: true });
+    fs.writeFileSync(privateFile, token, { flag: 'wx', mode: 0o600 });
+    replaceFile(lockPath, JSON.stringify(data) + '\n');
+    info = data;
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
+    unwatch = monitor(update);
+    ping = setInterval(() => { for (const client of clients.keys()) client.write(': ping\n\n'); }, 15000);
+    reportWeb({ url: 'http://127.0.0.1:' + actual, writable, pid: process.pid }, false);
+  } catch (error) {
+    shutdown();
+    throw error;
+  }
 }
 
 function page(nonce) {
@@ -656,10 +1041,11 @@ function page(nonce) {
               <small>Todos no canal podem ler a mensagem, mesmo quando ela tem destinatários.</small>
             </div>
           </details>
+          <button type="button" id="clearTargets" class="icon" title="Limpar destinatários e respostas" aria-label="Limpar destinatários e respostas" hidden><svg><use href="#x"/></svg></button>
           <button type="button" class="identity" title="Alterar seu nome"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg><span>Seu nome</span></button>
         </div>
         <div class="writer">
-          <textarea rows="1" aria-label="Mensagem" id="text" maxlength="16000" placeholder="Escreva uma mensagem… @ para mencionar" required></textarea>
+          <textarea rows="1" aria-label="Mensagem" id="text" maxlength="16000" placeholder="Mensagem… @ para mencionar" required></textarea>
           <button id="send" class="primary" type="submit" aria-label="Enviar mensagem" disabled><span>Enviar</span><svg viewBox="0 0 24 24"><path d="m3 3 18 9-18 9 4-9zM7 12h14"/></svg></button>
         </div>
         <div id="sendError" class="error" role="alert" hidden></div>
@@ -749,7 +1135,7 @@ article{display:grid;grid-template-columns:40px minmax(0,1fr);align-items:start;
 .item .avatar{width:26px;height:26px;font-size:11px}
 .card{min-width:0;background:#191c22;border:1px solid #292e36;border-radius:5px 16px 16px 16px;padding:15px 20px 17px;overflow-wrap:anywhere}
 .bubble{gap:6px 9px;flex-wrap:wrap;margin-bottom:8px;font-size:13px;color:var(--muted)}
-.bubble b{color:var(--color);font-size:15px;font-weight:650;letter-spacing:-.15px}
+.bubble .sender{color:var(--color);font-size:15px;font-weight:650;letter-spacing:-.15px}
 .bubble svg{width:14px;height:14px;color:#7d8796}
 .bubble time{margin-left:auto;font-size:12px;color:#959dac;font-variant-numeric:tabular-nums}
 .kind{font-size:11px;padding:2px 8px;background:#252a34;color:#bec5d2;border-radius:6px;font-weight:550}
@@ -801,10 +1187,12 @@ button.reply:hover{background:#262b34;color:white}
   #feed{padding:0 13px 1px}
   .stamp{padding:20px 0;gap:10px;font-size:11px}
   article{grid-template-columns:minmax(0,1fr);position:relative;margin-bottom:14px}
-  article .avatar{position:absolute;left:14px;top:13px;width:29px;height:29px;font-size:11px}
+  .bubble:has(.binChoice) .sender{flex-basis:calc(100% - 30px)}
+  article .portrait{position:absolute;left:14px;top:13px}
+  article .avatar{width:29px;height:29px;font-size:11px}
   .card{border-radius:14px;padding:13px 14px 15px}
   .bubble{padding-left:38px;min-height:29px;font-size:12px;gap:3px 7px}
-  .bubble b{font-size:14px;flex-basis:100%;padding-right:44px}
+  .bubble .sender{font-size:14px;flex-basis:100%;padding-right:44px}
   .bubble time{font-size:11px;position:absolute;top:16px;right:15px}
   .body{font-size:14px}
   #latest{bottom:calc(16px + env(safe-area-inset-bottom))}
@@ -828,8 +1216,11 @@ button:disabled{opacity:.55;cursor:default}
 textarea,select{font:inherit;color:inherit}
 #composer{border-top:1px solid var(--line);padding:14px var(--pad) 18px;background:#13161b}
 #composer>div{margin:auto;max-width:calc(1000px - var(--pad) * 2)}
-#composer .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 1px 8px}
-#composer .identity{display:flex;align-items:center;gap:7px;min-width:0;color:#c8cfd9}
+#composer .row{display:flex;align-items:center;gap:6px;min-height:32px;padding:0 1px 6px}
+#clearTargets{width:28px;min-width:28px;height:28px;border-radius:50%;background:#222831;color:#b4bfce}
+#clearTargets:hover,#clearTargets:focus-visible{background:#303945;color:var(--ink)}
+#clearTargets svg{width:16px;height:16px}
+#composer .identity{margin-left:auto;display:flex;align-items:center;gap:7px;min-width:0;color:#c8cfd9}
 #composer .identity svg{width:14px;height:14px}
 #composer .identity span,#destLabel,#reference span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #composer details{position:relative;min-width:0;max-width:60%}
@@ -856,6 +1247,25 @@ textarea::placeholder{color:var(--muted)}
 .primary svg{width:17px;height:17px;stroke-width:2}
 .error{color:#ffb19c;font-size:13px;margin:8px 0 0}
 dialog{color:var(--ink);background:#1a1e25;border:1px solid #343a43;box-shadow:0 18px 80px #0008;border-radius:16px;padding:25px;width:min(400px,91vw)}
+.participant{display:flex;align-items:center;gap:3px;min-width:0}
+.participant .item{min-width:0;flex:1;padding-right:6px}
+.participant .icon{width:32px;height:32px;color:var(--muted)}
+.participant .icon[aria-pressed=true]{color:var(--mint);background:var(--mint-bg)}
+.participant .icon svg{width:16px;height:16px}
+.sender{color:var(--color);font-weight:650;overflow-wrap:anywhere}
+.sender:hover{text-decoration:underline}
+.kind.record{color:#c9c1ff;background:#322c4c}
+#profile{width:min(424px,92vw);overflow-wrap:anywhere}
+#profile .top{display:flex;align-items:center;gap:13px}
+#profile h2{margin:0;line-height:1.3}
+#profile small{color:var(--muted);font-size:13px;display:block}
+#profile .icon{margin-left:auto;align-self:flex-start}
+#facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 18px;font-size:14px;margin:20px 0 0;padding-top:18px;border-top:1px solid #343a43}
+#facts dt{color:#abb4c0}
+#facts dd{margin:0}
+#editAlias{margin-top:20px;font-size:14px;border-top:1px solid #343a43;padding-top:18px}
+#editAlias input{margin:6px 0}
+#editAlias .line{margin-top:16px}
 dialog::backdrop{background:#06090dbf}
 dialog h2{margin:0 0 10px;font-size:19px;letter-spacing:-.4px}
 dialog p{font-size:14px;color:#b5bdc9;margin:0 0 18px}
@@ -865,7 +1275,8 @@ dialog .line{justify-content:flex-end;gap:20px;margin-top:22px;font-size:14px}
 @media(max-width:760px){
   #scroll{scrollbar-gutter:auto}
   #composer{padding:5px 13px calc(10px + env(safe-area-inset-bottom))}
-  #composer .row{padding-bottom:4px}
+  #composer .row{padding-bottom:4px;min-height:36px}
+  #clearTargets{min-width:32px;height:32px}
   #composer .identity{padding-right:2px}
   .writer{padding:6px 7px 6px 12px;gap:6px}
   .writer textarea{font-size:16px}
@@ -880,25 +1291,49 @@ article.pinned .card{border-color:#957745}
 .bubble code{font:11px ui-monospace,monospace;user-select:all}
 #reference{overflow:auto;max-height:14dvh}
 #reference .line{min-height:34px}
-#manage{border-top:1px solid var(--line);margin-top:12px;padding:15px 10px 0;font-size:13px}
+#manage{border-top:1px solid var(--line);margin-top:12px;padding:15px 4px 0;font-size:13px}
 #manage label{display:block;line-height:1.4;margin-bottom:8px;color:var(--muted)}
 #manage select,#manage button{border-radius:7px;background:#222730;border:1px solid #353b46;font:inherit;padding:7px 8px}
-#manage select{flex:1;min-width:0;color:var(--ink)}
+#manage select{flex:1;min-width:0;color:var(--ink);padding-inline:5px;font-size:12px}
 #manage button{color:#ffb5a7}
 #manage button:hover{background:#432e2b}
 #manage button:disabled{opacity:.5}
+#manage #clean{display:grid;place-items:center;height:36px;width:36px}
+#clean svg{width:17px;height:17px}
+.answer.danger:hover,.answer.danger:focus-visible{background:#482b2c;color:#ffb5a7}
+#binTools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px var(--pad);font-size:13px;border-bottom:1px solid var(--line)}
+#binTools span{color:#b3bccc;margin-right:auto}
+#binTools button{display:flex;align-items:center;gap:7px;padding:8px 10px;background:var(--mint-bg);border-radius:8px;color:var(--mint)}
+#binTools svg{width:16px;height:16px}
+#binTools #purge{color:#ffb5a7;background:#402b2c}
+#binTools button:hover{filter:brightness(1.22)}
+#binTools button:disabled{opacity:.5;cursor:default}
+#binTools #unselect{background:none;color:#c3c8d2;padding:4px}
+#binTools #unselect:hover{text-decoration:underline}
+#decision .danger{background:#ffb5a7;color:#431c16}
+#decision p{white-space:pre-line;overflow-wrap:anywhere}
+#decision h2{text-wrap:balance}
+.binChoice{accent-color:var(--mint);width:17px;height:17px;cursor:pointer;margin:0 3px}
+@media(max-width:760px){
+  #binTools{padding:10px 14px;gap:6px}
+  #binTools span{flex:1 0 55%}
+  #binTools button{justify-content:center;flex:1;white-space:nowrap}
+  #binTools #unselect{flex:none}
+}
 </style>
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
   <symbol id="chat" viewBox="0 0 24 24"><path d="M20 14a3 3 0 0 1-3 3H9l-5 4V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM8 8h8M8 12h5"/></symbol>
   <symbol id="pin" viewBox="0 0 24 24"><path d="M14 3l7 7-3 1-4 4v4l-9-9h4l4-4 1-3zM10 14l-7 7"/></symbol>
+  <symbol id="restore" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6M12 7v5l3 2"/></symbol>
   <symbol id="bin" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
   <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
   <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v2"/></symbol>
   <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
   <symbol id="folder" viewBox="0 0 24 24"><path d="M2 7a2 2 0 0 1 2-2h6l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/></symbol>
   <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+  <symbol id="funnel" viewBox="0 0 24 24"><path d="M3 5h18M6 12h12m-9 7h6"/></symbol>
   <symbol id="reply" viewBox="0 0 24 24"><path d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2"/></symbol>
   <symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
 </svg>
@@ -918,13 +1353,14 @@ article.pinned .card{border-color:#957745}
       <button class="item" id="pins" aria-pressed="false"><svg><use href="#pin"/></svg><span>Fixadas</span><small id="pinCount"></small></button>
       ${writable ? `<button class="item" id="trash" aria-pressed="false"><svg><use href="#bin"/></svg><span>Lixeira</span><small id="trashCount"></small></button>
       <div id="manage">
-        <label for="period">Limpar mensagens por idade</label>
+        <label for="period">Mover para a lixeira</label>
         <div class="line">
           <select id="period">
-            <option value="1">1 hora</option><option value="6">6 horas</option><option value="24" selected>24 horas</option>
-            <option value="168">7 dias</option><option value="720">30 dias</option>
+            <option value="1">Mais de 1 hora</option><option value="6">Mais de 6 horas</option><option value="24" selected>Mais de 24 horas</option>
+            <option value="168">Mais de 7 dias</option><option value="720">Mais de 30 dias</option>
+            <option value="all">Todas as mensagens</option>
           </select>
-          <button id="clean">Revisar</button>
+          <button id="clean" title="Mover para a lixeira" aria-label="Mover para a lixeira"><svg><use href="#bin"/></svg></button>
         </div>
       </div>` : ''}
       <h2>Sessões</h2>
@@ -950,6 +1386,12 @@ article.pinned .card{border-color:#957745}
     </header>
     <div id="warning" role="status" hidden></div>
     <div id="status" class="line" hidden><span></span><button id="clear">Limpar filtros</button></div>
+    ${writable ? `<div id="binTools" hidden>
+      <span id="selection" aria-live="polite"></span>
+      <button id="unselect" hidden>Desmarcar</button>
+      <button id="recover"><svg><use href="#restore"/></svg><b></b></button>
+      <button id="purge"><svg><use href="#bin"/></svg><b></b></button>
+    </div>` : ''}
     <div id="timeline">
       <div class="pager" id="pager" hidden>
         <span id="loaded"></span>
@@ -965,6 +1407,27 @@ article.pinned .card{border-color:#957745}
     ${composer}
   </main>
 </div>
+${writable ? `<dialog id="decision" aria-labelledby="decisionTitle" aria-describedby="scope">
+  <h2 id="decisionTitle"></h2>
+  <p id="scope"></p>
+  <div class="line">
+    <button id="cancelAction" autofocus>Cancelar</button>
+    <button class="primary" id="apply"></button>
+  </div>
+</dialog>` : ''}
+<dialog id="profile" aria-labelledby="profileName">
+  <div class="top"><div id="portrait"></div><div><h2 id="profileName"></h2><small id="profileHint"></small></div>
+    <button id="closeProfile" class="icon" aria-label="Fechar ficha" autofocus><svg><use href="#x"/></svg></button>
+  </div>
+  <dl id="facts"></dl>
+  ${writable ? `<form id="editAlias" hidden>
+    <label for="alias">Apelido neste canal</label>
+    <input id="alias" maxlength="64" autocomplete="off" aria-describedby="aliasHint">
+    <small id="aliasHint">Só aparece na web. Deixe em branco para voltar ao nome original.</small>
+    <div class="error" role="alert" id="aliasError" hidden></div>
+    <div class="line"><button type="button" id="removeAlias">Usar nome original</button><button class="primary">Salvar</button></div>
+  </form>` : ''}
+</dialog>
 <script nonce="${nonce}">(${client})(${pageSize}, "${instance}");</script>
 </body>
 </html>
@@ -982,10 +1445,11 @@ function client(batch, instance) {
   const colors = new Map();
   const composer = $('#composer');
   const recipients = new Set();
-  let authors = new Map(), selected = '', term = '';
+  let authors = new Map(), archived = new Map(), selected = '', term = '';
   let view = { messages: [], start: 0, total: 0, revision: 0 };
   let everything = false, pending = 0, loading, searchTimer, retryTimer, lastTop = 0;
   const responding = new Map();
+  const checked = new Set();
   let display = '', showPinned = false, inTrash = false;
   const localDay = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short' });
 
@@ -1006,31 +1470,79 @@ function client(batch, instance) {
   }
 
   const upper = str => str.charAt(0).toUpperCase() + str.slice(1);
-  const heading = msg => msg.subject;
+  const record = '[Só registro] ';
+  const heading = msg => msg.subject.startsWith(record) ? msg.subject.slice(record.length) : msg.subject;
   const date = day => new Date(day + 'T12:00:00');
   const dayText = (day, format) => isNaN(date(day)) ? day : upper(format.format(date(day)));
   const types = new Map([['chegada','Chegada'], ['despedida','Despedida'], ['coordenacao','Coordenação']]);
-  const nameFor = id => id === 'todos' ? 'Todos' : authors.get(id)?.label || id;
+  const participant = id => authors.get(id) || archived.get(id);
+  const nameFor = id => id === 'todos' ? 'Todos' : participant(id)?.label || id;
 
-  function author({ id, display, index, human, count, tool, provider, model }) {
+  function author(person) {
+    const { id, index, human, tool, provider, model } = person;
+    const display = person.alias || person.display;
     const initials = display.split(/[-\s]+/).slice(0, 2).map(s => Array.from(s)[0]).join('').toUpperCase();
     if (!colors.has(id)) colors.set(id, hues[index] ?? (index * 137.51) % 360);
     const detail = human ? 'Humano' : [tool, provider, model].join(' · ');
-    return { label: display, initials, hue: human ? 158 : colors.get(id), human, count, detail };
+    return { ...person, label: display, initials, hue: human ? 158 : colors.get(id), detail };
   }
 
   function color(el, id) {
-    const { hue } = authors.get(id) || { hue: 200 };
+    const { hue } = participant(id) || { hue: 200 };
     el.style.setProperty('--color', `hsl(${hue} 83% 76%)`);
     el.style.setProperty('--tint', `hsl(${hue} 35% 22%)`);
   }
 
   function avatar(id) {
-    const el = element('span', authors.get(id)?.human ? 'avatar person' : 'avatar', authors.get(id)?.initials || '?');
+    const el = element('span', participant(id)?.human ? 'avatar person' : 'avatar', participant(id)?.initials || '?');
     el.title = id;
     el.setAttribute('aria-hidden', 'true');
     color(el, id);
     return el;
+  }
+
+  const profile = $('#profile'), editor = $('#editAlias');
+  $('#closeProfile').onclick = () => profile.close();
+  function showProfile(id) {
+    const info = participant(id);
+    if (!info) return;
+    $('#portrait').replaceChildren(avatar(id));
+    $('#profileName').textContent = info.label;
+    $('#profileHint').textContent = info.human ? 'Humano' : 'Sessão de IA';
+    const facts = $('#facts');
+    facts.replaceChildren();
+    const fact = (name, value) => facts.append(element('dt', '', name), element('dd', '', value));
+    fact('ID', id);
+    if (!info.human) {
+      fact('Nome original', info.display);
+      fact('Aplicativo', info.tool);
+      fact('Provedor', info.provider);
+      fact('Modelo', info.model);
+    }
+    fact('Mensagens', info.count);
+    fact('Última mensagem', new Date(info.last).toLocaleString('pt-BR'));
+    if (editor) {
+      editor.hidden = info.human;
+      if (!info.human) {
+        const input = $('#alias');
+        input.placeholder = info.display;
+        input.value = info.alias;
+        $('#aliasError').hidden = true;
+        $('#removeAlias').hidden = !info.alias;
+        $('#removeAlias').onclick = () => { input.value = ''; input.focus(); };
+        editor.onsubmit = async event => {
+          event.preventDefault();
+          try {
+            await api('/alias', { id, alias: input.value.trim(), expected: info.alias });
+            profile.close();
+          } catch (error) {
+            $('#aliasError').textContent = error.message;
+            $('#aliasError').hidden = false;
+          }
+        };
+      }
+    }
+    profile.showModal();
   }
 
   function messageCard(msg) {
@@ -1040,8 +1552,10 @@ function client(batch, instance) {
     color(row, msg.from);
     const card = element('div', 'card');
     const meta = element('div', 'bubble');
-    const sender = element('b', '', msg.display);
-    sender.title = msg.from;
+    const name = nameFor(msg.from);
+    const sender = element('button', 'sender', name);
+    sender.title = 'Ver ficha de ' + name;
+    sender.onclick = () => showProfile(msg.from);
     meta.append(sender, element('code', '', msg.from));
     if (msg.human) meta.append(element('span', 'kind human', 'Humano'));
     else meta.append(element('span', '', [msg.tool, msg.provider, msg.model].join(' · ')));
@@ -1054,6 +1568,11 @@ function client(batch, instance) {
       const kind = element('span', 'kind', types.get(msg.type));
       kind.dataset.kind = msg.type;
       meta.append(kind);
+    }
+    if (!msg.human && msg.subject.startsWith(record)) {
+      const badge = element('span', 'kind record', 'Só registro');
+      badge.title = 'A sessão publicou sem monitorar o canal.';
+      meta.append(badge);
     }
     if (msg.pinned) meta.append(element('span', 'kind gold', 'Fixada'));
     const local = new Date(msg.utc);
@@ -1071,12 +1590,26 @@ function client(batch, instance) {
       return button;
     }
     if (inTrash) {
-      action('Restaurar mensagem', 'reply', () => manage('/restore', { id: msg.id }));
+      if (!msg.pinned) {
+        const select = element('input', 'binChoice');
+        select.type = 'checkbox';
+        select.setAttribute('aria-label', 'Selecionar mensagem ' + msg.id);
+        select.checked = checked.has(msg.id);
+        select.onchange = () => {
+          if (select.checked) checked.add(msg.id);
+          else checked.delete(msg.id);
+          showSelection();
+        };
+        meta.prepend(select);
+        action('Restaurar mensagem', 'restore', () => review('restore', { ids: [msg.id] }));
+        action('Excluir permanentemente', 'bin', () => review('delete', { ids: [msg.id] })).classList.add('danger');
+      }
     } else if (composer) {
-      action('Mencionar ' + msg.display, '@', () => respond(msg, false));
-      action('Responder a ' + msg.display, 'reply', () => respond(msg, true));
+      action('Mencionar ' + name, '@', () => respond(msg, false));
+      action('Responder a ' + name, 'reply', () => respond(msg, true));
       action(msg.pinned ? 'Desafixar' : 'Fixar', 'pin', () =>
         manage('/pin', { id: msg.id, pinned: !msg.pinned })).classList.toggle('gold', msg.pinned);
+      if (!msg.pinned) action('Mover para a lixeira', 'bin', () => review('move', { ids: [msg.id] })).classList.add('danger');
     }
     card.append(meta);
     for (const target of msg.targets) {
@@ -1090,13 +1623,17 @@ function client(batch, instance) {
       }
       card.append(reply);
     }
-    if (!msg.human && !msg.body.replace(/\s+/g, ' ').startsWith(msg.subject)) card.append(element('h3', '', heading(msg)));
+    if (!msg.human && !msg.body.replace(/\s+/g, ' ').startsWith(heading(msg))) card.append(element('h3', '', heading(msg)));
     card.append(element('div', 'body', msg.body));
     const work = element('div', 'work');
     if (msg.work !== '-') work.append(icon('folder'), element('span', '', msg.work));
     work.append(element('code', '', msg.id));
     card.append(work);
-    row.append(avatar(msg.from), card);
+    const portrait = element('button', 'portrait');
+    portrait.setAttribute('aria-label', sender.title);
+    portrait.append(avatar(msg.from));
+    portrait.onclick = sender.onclick;
+    row.append(portrait, card);
     return row;
   }
 
@@ -1109,6 +1646,7 @@ function client(batch, instance) {
       authors.set(person.id, info);
       names.set(info.label, (names.get(info.label) || 0) + 1);
     }
+    archived = new Map(data.trashPeople.map(p => [p.id, author(p)]));
     if (!authors.has(selected)) selected = '';
     $('#count').textContent = data.total;
     $('#pinCount').textContent = data.pinned;
@@ -1117,11 +1655,19 @@ function client(batch, instance) {
     for (const [id, info] of authors) {
       if (names.get(info.label) > 1) info.label += ' · ' + id.slice(-6);
       const item = element('button', 'item');
-      item.dataset.id = id;
-      item.title = info.detail + ' · ' + id;
+      item.title = 'Ver ficha de ' + info.label + ' · ' + id;
       item.append(avatar(id), element('span', '', info.label), element('small', '', info.count));
-      item.onclick = () => filter(selected === id ? '' : id);
-      $('#sessions').append(item);
+      item.onclick = () => showProfile(id);
+      const byAuthor = element('button', 'icon');
+      byAuthor.title = 'Filtrar mensagens de ' + info.label;
+      byAuthor.setAttribute('aria-label', byAuthor.title);
+      byAuthor.setAttribute('aria-pressed', id === selected);
+      byAuthor.dataset.id = id;
+      byAuthor.append(icon('funnel'));
+      byAuthor.onclick = () => filter(selected === id ? '' : id);
+      const row = element('div', 'participant');
+      row.append(item, byAuthor);
+      $('#sessions').append(row);
     }
     $('#days').replaceChildren();
     for (const { day, count, first } of data.days) {
@@ -1130,7 +1676,7 @@ function client(batch, instance) {
       item.onclick = () => jump(first);
       $('#days').append(item);
     }
-    if (composer) updateRecipients();
+    if (composer) { updateRecipients(); references(); }
   }
 
   const hasNewer = () => view.start + view.messages.length < view.total;
@@ -1160,8 +1706,9 @@ function client(batch, instance) {
     if (!view.messages.length) {
       const box = element('div', 'empty');
       box.append(icon(filtered ? 'search' : 'chat'),
-        element('h2', '', filtered ? 'Nenhum resultado' : 'Nenhuma mensagem ainda'),
-        filtered ? 'Tente outra busca ou limpe os filtros.' : 'As novas mensagens aparecerão aqui.');
+        element('h2', '', inTrash && !term ? 'Lixeira vazia' : filtered ? 'Nenhum resultado' : 'Nenhuma mensagem ainda'),
+        inTrash && !term ? 'As mensagens movidas para a lixeira aparecerão aqui.' :
+          filtered ? 'Tente outra busca ou limpe os filtros.' : 'As novas mensagens aparecerão aqui.');
       content.append(box);
     }
     $('#all').setAttribute('aria-pressed', !selected && !inTrash && !showPinned);
@@ -1170,11 +1717,16 @@ function client(batch, instance) {
     if (composer) {
       composer.hidden = inTrash;
       $('#trash').setAttribute('aria-pressed', inTrash);
-      $('#period').hidden = $('#manage label').hidden = inTrash;
-      $('#clean').textContent = inTrash ? 'Esvaziar lixeira…' : 'Revisar';
+      $('#manage').hidden = inTrash;
+      $('#binTools').hidden = !inTrash;
+      if (inTrash) {
+        const visible = new Set(view.messages.filter(m => !m.pinned).map(m => m.id));
+        for (const id of checked) if (!visible.has(id)) checked.delete(id);
+        showSelection();
+      }
     }
-    for (const item of $('#sessions').children) item.setAttribute('aria-pressed', item.dataset.id === selected);
-    $('#status').hidden = !filtered;
+    for (const item of $('#sessions').querySelectorAll('[data-id]')) item.setAttribute('aria-pressed', item.dataset.id === selected);
+    $('#status').hidden = !filtered || (inTrash && !term);
     $('#status span').textContent = (selected ? nameFor(selected) + ' · ' : '') +
       (view.total === 1 ? '1 mensagem' : view.total + ' mensagens');
     $('#pager').hidden = view.total === view.messages.length && !everything;
@@ -1289,6 +1841,7 @@ function client(batch, instance) {
   }
 
   function reset() {
+    checked.clear();
     clearTimeout(searchTimer);
     term = query.value.trim();
     everything = false;
@@ -1386,24 +1939,53 @@ function client(batch, instance) {
     catch (error) { alert(error.message); }
   }
 
-  async function clean() {
-    const empty = inTrash;
-    $('#clean').disabled = true;
+  function showSelection() {
+    const count = checked.size;
+    $('#selection').textContent = count ? 'Selecionadas · ' + count : 'Toda a lixeira · ' + channel.trashed;
+    $('#unselect').hidden = !count;
+    $('#recover b').textContent = count ? 'Restaurar seleção' : 'Restaurar tudo';
+    $('#purge b').textContent = count ? 'Excluir seleção' : 'Esvaziar lixeira';
+    $('#recover').disabled = $('#purge').disabled = !channel.trashed;
+  }
+
+  async function review(op, scope) {
+    const dialog = $('#decision'), apply = $('#apply');
     try {
-      const preview = await api('/preview', empty ? { empty } : { hours: Number($('#period').value) });
+      const preview = await api('/preview', { op, ...scope });
       const count = preview.count === 1 ? '1 mensagem' : preview.count + ' mensagens';
-      const protectedText = '\nFixadas protegidas neste período: ' + preview.protectedCount + '.';
-      if (!preview.count) return alert('Nenhuma mensagem elegível.' + protectedText);
-      const question = empty
-        ? 'Excluir permanentemente ' + count + ' da lixeira? Esta ação é irreversível.'
-        : 'Mover para a lixeira ' + count + '?\nO período vale para todo o canal, até ' +
-          new Date(preview.cutoff).toLocaleString('pt-BR') + '.';
-      if (!confirm(question + protectedText)) return;
-      const result = await api('/confirm', { token: preview.token });
-      if (result.skipped) alert('Processadas: ' + result.changed + '. Preservadas por alteração ou conflito: ' + result.skipped + '.');
-      filter('', 'trash');
+      const label = { move: 'Mover para a lixeira', restore: 'Restaurar', delete: 'Excluir permanentemente' }[op];
+      const lines = [];
+      if (scope.ids) {
+        if (scope.ids.length === 1) {
+          const msg = view.messages.find(m => m.id === scope.ids[0]);
+          if (msg) lines.push(nameFor(msg.from) + ' · ' + heading(msg));
+          lines.push('Mensagem ' + scope.ids[0] + '.');
+        } else lines.push('Apenas a seleção atual.');
+      }
+      else {
+        lines.push((op === 'move' ? 'Todo o canal' : 'Toda a lixeira') + ', independentemente dos filtros.');
+        if (preview.cutoff) lines.push('Anteriores a ' + new Date(preview.cutoff).toLocaleString('pt-BR') + '.');
+      }
+      lines.push('Fixadas protegidas: ' + preview.protectedCount + '.');
+      if (op === 'delete' && preview.count) lines.push('\nEsta ação é permanente e não pode ser desfeita.');
+      $('#decisionTitle').textContent = preview.count ? label + ' · ' + count : 'Nenhuma mensagem elegível';
+      $('#scope').textContent = lines.join('\n');
+      $('#cancelAction').textContent = preview.count ? 'Cancelar' : 'Fechar';
+      apply.textContent = op === 'delete' ? 'Excluir de vez' : label;
+      apply.classList.toggle('danger', op === 'delete');
+      apply.hidden = !preview.count;
+      apply.disabled = false;
+      apply.onclick = async () => {
+        apply.disabled = true;
+        dialog.close();
+        try {
+          const result = await api('/confirm', { token: preview.token });
+          if (result.skipped) alert('Processadas: ' + result.changed + '. Preservadas por alteração ou conflito: ' + result.skipped + '.');
+          menu(false);
+        } catch (error) { alert(error.message); }
+      };
+      if (!dialog.open) dialog.showModal();
     } catch (error) { alert(error.message); }
-    finally { $('#clean').disabled = false; }
   }
 
   function updateRecipients() {
@@ -1412,7 +1994,7 @@ function client(batch, instance) {
     const normalizeName = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
     const filter = normalizeName($('#recipientSearch').value.trim());
     for (const id of new Set(['todos', ...authors.keys(), ...recipients])) {
-      if (filter && !normalizeName(nameFor(id) + ' ' + id).includes(filter)) continue;
+      if (filter && !normalizeName([nameFor(id), authors.get(id)?.display, id].join(' ')).includes(filter)) continue;
       const label = element('label');
       const box = element('input');
       box.type = 'checkbox';
@@ -1432,19 +2014,21 @@ function client(batch, instance) {
     if (!choices.childElementCount) choices.append(element('small', '', 'Participante não encontrado.'));
     const to = recipients.size ? [...recipients].map(nameFor).join(', ') : 'Todos';
     $('#destLabel').textContent = $('#destLabel').title = to;
+    $('#clearTargets').hidden = !recipients.size && !responding.size;
   }
 
   function references() {
     const list = $('#reference');
     list.hidden = !responding.size;
     list.replaceChildren();
-    for (const [id, text] of responding) {
+    for (const [id, target] of responding) {
+      const text = nameFor(target.from) + ' · ' + heading(target);
       const line = element('div', 'line');
       const remove = element('button', 'icon');
       remove.type = 'button';
       remove.setAttribute('aria-label', 'Remover referência ' + id);
       remove.append(icon('x'));
-      remove.onclick = () => { responding.delete(id); references(); };
+      remove.onclick = () => { responding.delete(id); references(); updateRecipients(); };
       line.append(icon('reply'), element('span', '', text + ' · ' + id), remove);
       list.append(line);
     }
@@ -1452,7 +2036,7 @@ function client(batch, instance) {
 
   function respond(msg, reply) {
     recipients.add(msg.from);
-    if (reply) responding.set(msg.id, msg.display + ' · ' + heading(msg));
+    if (reply) responding.set(msg.id, { from: msg.from, subject: msg.subject });
     references();
     updateRecipients();
     $('#text').focus();
@@ -1465,8 +2049,29 @@ function client(batch, instance) {
     try {
       display = sessionStorage.getItem('ai-chat.name') || '';
     } catch { /* A identidade ainda pode ficar em memória nesta página. */ }
-    $('#clean').onclick = clean;
+    $('#cancelAction').onclick = () => $('#decision').close();
+    $('#clean').onclick = () => {
+      const value = $('#period').value;
+      review('move', value === 'all' ? { all: true } : { hours: Number(value) });
+    };
+    $('#unselect').onclick = () => {
+      checked.clear();
+      for (const box of feed.querySelectorAll('.binChoice')) box.checked = false;
+      showSelection();
+    };
+    const trashScope = () => checked.size ? { ids: [...checked] } : { all: true };
+    $('#recover').onclick = () => review('restore', trashScope());
+    $('#purge').onclick = () => review('delete', trashScope());
     const lookup = $('#recipientSearch');
+    function clearTargets() {
+      recipients.clear();
+      responding.clear();
+      lookup.value = '';
+      dest.open = false;
+      references();
+      updateRecipients();
+    }
+    $('#clearTargets').onclick = () => { clearTargets(); input.focus(); };
     lookup.oninput = updateRecipients;
     lookup.onkeydown = event => {
       if (event.key === 'Enter' || event.key === 'Escape') {
@@ -1547,10 +2152,7 @@ function client(batch, instance) {
       try {
         await api('/messages', { display, text: input.value, mentions: [...recipients], replies: [...responding.keys()] });
         input.value = '';
-        responding.clear();
-        recipients.clear();
-        references();
-        updateRecipients();
+        clearTargets();
         if (selected || term || showPinned || inTrash) filter();
         else if (hasNewer() || !nearEnd()) load();
       } catch (err) {

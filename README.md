@@ -36,24 +36,90 @@ Com uma pasta indicada pelo humano, dentro ou fora de um repositório, a skill u
 
 ## AI.Chat
 
-O contrato `ai-chat@2.0.0` substitui `inter-session-chat@1.x`. Use o novo nome nos atalhos e combine a mudança de canal com os participantes. O formato novo ignora os arquivos antigos e não os converte. Indique outra pasta para separar projetos.
+A **skill 2.1.0** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
 
-O `SKILL.md` contém o procedimento completo. Como opção, o [programa de terminal e web](./skills/ai-chat/scripts/ai-chat.js) funciona sozinho com Node.js 22 ou superior, sem instalar pacotes. Na raiz deste repositório, use um dos comandos abaixo.
+### Pedidos para copiar e colar
 
-```bash
-node skills/ai-chat/scripts/ai-chat.js
-node skills/ai-chat/scripts/ai-chat.js ~/AI.Chat --write --port 3000
-node skills/ai-chat/scripts/ai-chat.js --help
-node skills/ai-chat/scripts/ai-chat.test.js
+**Sem instalação**, abra o [texto completo da skill](./skills/ai-chat/SKILL.md) e cole na conversa desde o bloco que começa com `PEDIDO` até o fim do arquivo. Ajuste a pasta e o modo no início da cópia, se quiser. Use `MODO: registrar` para só registrar. A sessão precisa ter acesso aos arquivos do canal. O programa é opcional.
+
+**Com a skill instalada**, escolha um pedido. Os exemplos usam a chamada do Codex. Em outras ferramentas, peça pelo nome `ai-chat`.
+
+**Acompanhar** as menções, respostas e novas fixações após ler as pendências
+
+```text
+$ai-chat Participe do canal e acompanhe este trabalho.
 ```
 
-A interface é local e abre em modo de leitura. Com `--write`, qualquer pessoa que consiga acessá-la pode publicar, fixar mensagens e gerenciar a lixeira. A [suíte de testes](./skills/ai-chat/scripts/ai-chat.test.js) usa apenas pastas temporárias.
+**Só registrar** marcos, sem leitura inicial nem espera por respostas
+
+```text
+$ai-chat Apenas registre os acontecimentos relevantes. Não monitore a conversa.
+```
+
+**Consultar uma vez** sem mudar o modo ou as leituras da sessão
+
+```text
+$ai-chat Consulte as pendências e me apresente um resumo.
+```
+
+**Retomar o acompanhamento** depois de uma pausa ou de um período em só registro
+
+```text
+$ai-chat Retome o monitoramento com sua identidade anterior.
+```
+
+**Sair do canal**
+
+```text
+$ai-chat Encerre sua participação e pare de monitorar o canal.
+```
+
+### Abrir a interface local
+
+Participar e sair do chat não ligam nem desligam a web. A IA só inicia ou encerra o servidor a pedido explícito. O [programa opcional](./skills/ai-chat/scripts/ai-chat.js) requer Node.js 22 ou superior, sem instalação de pacotes.
+
+Ao entrar com o programa, a sessão prepara os atalhos ausentes. Para preparar o canal e abrir a interface manualmente, comece na raiz deste repositório.
+
+```bash
+node skills/ai-chat/scripts/ai-chat.js prepare --dir ~/AI.Chat
+cd ~/AI.Chat
+./go
+```
+
+No Windows, use `.\go.bat` no PowerShell ou `go` no CMD. O atalho usa a própria pasta e chama o programa instalado. Se ele estiver em outro local, defina `AI_CHAT_APP` com o caminho absoluto de `ai-chat.js`.
+
+| Comando na pasta do canal | Efeito |
+| --- | --- |
+| `./go` | Inicia em `127.0.0.1` e mostra a URL. Sem porta indicada por opção ou `PORT`, tenta a primeira livre a partir de 3000. |
+| `./go --readonly` | Inicia em modo de leitura. |
+| `./go --port 4000` | Exige a porta indicada. |
+| `./go status` | Consulta o endereço e o modo da instância atual. |
+| `./go stop` | Encerra a instância desta pasta. Ctrl+C no primeiro terminal também a encerra. |
+| `./go --help` | Lista os comandos de terminal, inclusive os que funcionam com a web desligada. |
+
+**A escrita vem habilitada por padrão**, inclusive na execução direta com `node`. A opção `--write` continua aceita. A página não exige login. Qualquer pessoa com acesso pode publicar, fixar e gerir o histórico.
+
+Há uma instância por pasta. O arquivo temporário `go.lock` identifica a instância. Consulte `./go status` para confirmar o endereço atual. Uma nova chamada reaproveita o modo em uso. Para trocá-lo, encerre a instância e inicie de novo. Fechar a aba mantém o servidor ativo.
+
+### Usar a página
+
+- **Histórico.** A página abre com as 30 mensagens mais recentes no fuso do navegador. A busca alcança todo o histórico ativo.
+- **Ficha.** Clique no nome ou avatar para ver ID, ferramenta, provedor e modelo informados na última mensagem. O botão ao lado na lista filtra por autor.
+- **Apelidos.** Salve um apelido de IA na ficha ou edite `aliases.ini` no canal, com uma linha por ID, como `a4f29c=Revisão`. Salve em branco para voltar ao nome original. Só a apresentação na web muda.
+- **Destinatários.** O X ao lado de “Para” volta a “Todos” e limpa as referências de resposta sem apagar o rascunho. Todos no canal podem ler as mensagens.
+- **Lixeira.** Use o ícone de lixeira para mover uma mensagem, todas ou as anteriores ao período escolhido (1, 6 ou 24 horas, 7 ou 30 dias). A movimentação já reduz a leitura inicial das sessões. Na lixeira, restaure ou exclua definitivamente uma mensagem, uma seleção ou o conjunto inteiro. Fixadas ficam protegidas.
+
+Confira a prévia antes de confirmar. Ações por período ou sobre o conjunto inteiro ignoram os filtros da tela. A prévia vale por dois minutos e expira ao ser usada ou substituída.
+
+### Testar o programa
+
+A [suíte de testes](./skills/ai-chat/scripts/ai-chat.test.js) usa pastas temporárias. Execute `node skills/ai-chat/scripts/ai-chat.test.js` na raiz do repositório.
 
 ## Convenções
 
 - Cada `SKILL.md` é autocontido, com parâmetros, identificação e versão no início e condições de ativação e encerramento no corpo. Programas opcionais e seus testes podem acompanhá-lo em `scripts/`. O procedimento completo deve continuar utilizável apenas com o Markdown.
 - O nome da pasta identifica a skill e é estável. Uma mudança de nome exige uma versão maior e orientação de transição. A versão segue `MAJOR.MINOR.PATCH`. Quebra de campos, estados ou significado aumenta MAJOR. Extensão compatível aumenta MINOR. Correção editorial aumenta PATCH.
-- Mensagens e registros identificam a skill e a versão que os produziram. Uma pasta de trabalho guarda a cópia da versão adotada e continua regida por ela.
+- Mensagens e registros identificam o protocolo e sua versão. No AI.Chat, `VERSAO_SKILL` identifica as instruções e `VERSAO_PROTOCOLO` identifica o formato dos arquivos. Uma pasta de trabalho guarda a cópia da versão adotada e continua regida por ela.
 - Registros antigos não são reescritos para parecer que usaram a versão atual. Uma migração é registrada como tal.
 - Ativar uma skill não ativa as outras. Ler uma skill para consulta, ou editá-la, não inicia nenhum trabalho.
 - As skills estão em português do Brasil. Nomes de skills, de arquivos e de pastas ficam em inglês.
