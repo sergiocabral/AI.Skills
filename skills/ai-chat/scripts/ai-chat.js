@@ -481,7 +481,8 @@ send        --id S --message "texto" ou --stdin. Para uma pessoa, --human "nome"
 reply       ID... e as opções de send
             --record indica só registro no assunto, sem marcar mensagens lidas.
             --type chegada|conversa|coordenacao|despedida, --work, --subject
-            --mention S1,S2 e --reply ID1,ID2. Sem menções, a mensagem é para todos.
+            --mention S1,S2 avisa os IDs indicados. --reply ID1,ID2 avisa os autores.
+            Todos podem ler. Sem menção, resposta ou fixação, só --all inclui a mensagem na escuta.
 wait        --id S [--all] [--timeout segundos]. Aguarda sem web, com os filtros de inbox.
 inbox       --id S [--all]. Fixadas, menções e respostas. --all inclui todo o histórico pendente.
 ack         --id S ID... Confirma as leituras somente para esta sessão.
@@ -1230,13 +1231,18 @@ function page(nonce) {
   const composer = writable ? `<form id="composer" autocomplete="off">
       <div>
         <div id="reference" hidden></div>
+        <small id="replyNotice" role="status" hidden></small>
         <div class="row">
           <details id="dest">
-            <summary>Para <span id="destLabel">Todos</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <summary>Para <span id="destLabel">Sem menções</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
             <div class="pop">
               <input id="recipientSearch" type="search" aria-label="Buscar participante" placeholder="Nome ou código" autocomplete="off">
-              <div id="choices"></div>
-              <small>Todos no canal podem ler a mensagem, mesmo quando ela tem destinatários.</small>
+              <div class="targetModes">
+                <label><input type="radio" id="noMentions" checked>Sem menções</label>
+                <label><input type="checkbox" id="allAI" disabled><span id="aiLabel">Todas as IAs (0)</span></label>
+              </div>
+              <div id="choices" role="group" aria-label="Participantes"></div>
+              <small>Todos podem ler. Menções e respostas geram avisos.</small>
             </div>
           </details>
           <button type="button" id="clearTargets" class="icon" title="Limpar destinatários e respostas" aria-label="Limpar destinatários e respostas" hidden><svg><use href="#x"/></svg></button>
@@ -1421,18 +1427,28 @@ textarea,select{font:inherit;color:inherit}
 #composer .identity{margin-left:auto;display:flex;align-items:center;gap:7px;min-width:0;color:#c8cfd9}
 #composer .identity svg{width:14px;height:14px}
 #composer .identity span,#destLabel,#reference span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#composer details{position:relative;min-width:0;max-width:60%}
+#composer details{position:relative;min-width:0;max-width:60%;flex:none}
 #composer summary{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;cursor:pointer}
 #composer summary::-webkit-details-marker{display:none}
 #composer summary span,#composer summary svg{color:var(--mint)}
 #composer summary svg{width:15px;height:15px}
+#composer summary:focus-visible{outline:2px solid var(--mint);outline-offset:3px;border-radius:4px}
+#replyNotice{display:block;margin:0 0 5px;color:#b5c9c5;font-size:12px}
 #recipientSearch{width:100%;border:1px solid #353b46;background:#13161b;color:var(--ink);border-radius:6px;padding:8px 10px;margin-bottom:5px;font-size:16px}
-#choices{display:grid;gap:3px;margin:0;border:0;padding:3px 0;overflow:auto;max-height:min(32dvh,320px)}
-#composer .pop{position:absolute;z-index:1;bottom:calc(100% + 9px);left:0;background:#1b2027;border-radius:12px;padding:12px;border:1px solid #353b46;width:min(292px,80vw);box-shadow:0 8px 44px #0007}
-#composer .pop small{color:#aab4bf;display:block;line-height:1.4;font-size:12px;padding:5px 8px}
-#choices label{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:14px;overflow-wrap:anywhere;border-radius:6px;padding:7px}
-#choices label:hover{background:#252b34}
-#choices input{margin:0;accent-color:var(--mint);width:16px;height:16px;flex:none}
+#composer .pop{position:absolute;z-index:1;bottom:calc(100% + 9px);left:0;background:#1b2027;border-radius:12px;padding:12px;border:1px solid #353b46;width:min(320px,calc(100vw - 32px));box-shadow:0 8px 44px #0007;display:flex;flex-direction:column;overflow:auto;max-height:calc(80dvh - 100px - env(safe-area-inset-bottom))}
+#composer .pop small{color:#b4bfce;display:block;line-height:1.4;font-size:12px;padding:6px 8px 1px}
+#composer .pop label{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:14px;overflow-wrap:anywhere;border-radius:6px;padding:8px}
+#composer .pop label:hover,#composer .pop label:focus-within{background:#282f39}
+#composer .pop label:has(input:checked){background:var(--mint-bg);color:var(--mint)}
+#composer .pop label:has(input:disabled){color:var(--muted);cursor:default;background:none}
+#composer .pop label input{margin:0;accent-color:var(--mint);width:16px;height:16px;flex:none}
+.targetModes{display:grid;gap:2px;padding:2px 0 6px;border-bottom:1px solid #353b46;font-weight:600}
+#choices{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:5px 0;overflow:auto;overscroll-behavior:contain;min-height:52px;max-height:min(32dvh,300px)}
+#choices code{margin-left:auto;max-width:48%;font:12px/1.4 ui-monospace,monospace;color:#aab4bf;text-align:right}
+@media(max-height:540px){
+  #composer .pop{display:block;overscroll-behavior:contain}
+  #choices{max-height:none;overflow:visible}
+}
 #reference{background:var(--mint-bg);border-left:2px solid var(--mint);color:#c5ded8;font-size:13px;padding:1px 6px 1px 10px;gap:8px;margin-bottom:8px;border-radius:3px 9px 9px 3px}
 #reference button{margin-left:auto}
 #reference svg{width:16px;color:var(--mint)}
@@ -1474,6 +1490,8 @@ dialog .line{justify-content:flex-end;gap:20px;margin-top:22px;font-size:14px}
   #scroll{scrollbar-gutter:auto}
   #composer{padding:5px 13px calc(10px + env(safe-area-inset-bottom))}
   #composer .row{padding-bottom:4px;min-height:36px}
+  #composer .pop label{min-height:42px}
+  #composer details{max-width:65%}
   #clearTargets{min-width:32px;height:32px}
   #composer .identity{padding-right:2px}
   .writer{padding:6px 7px 6px 12px;gap:6px}
@@ -1674,7 +1692,7 @@ function client(batch, instance) {
   const dayText = (day, format) => isNaN(date(day)) ? day : upper(format.format(date(day)));
   const types = new Map([['chegada','Chegada'], ['despedida','Despedida'], ['coordenacao','Coordenação']]);
   const participant = id => authors.get(id) || archived.get(id);
-  const nameFor = id => id === 'todos' ? 'Todos' : participant(id)?.label || id;
+  const nameFor = id => participant(id)?.label || id;
 
   function author(person) {
     const { id, index, human, tool, provider, model } = person;
@@ -2186,33 +2204,59 @@ function client(batch, instance) {
     } catch (error) { alert(error.message); }
   }
 
+  // A busca filtra a lista visível. A seleção em grupo usa todos os autores de IA do canal.
+  const aiIds = () => [...authors.values()].filter(person => !person.human).map(person => person.id);
+
+  function syncRecipients() {
+    const ids = aiIds();
+    const group = $('#allAI');
+    const count = ids.filter(id => recipients.has(id)).length;
+    group.disabled = !ids.length;
+    group.checked = count > 0 && count === ids.length;
+    group.indeterminate = count > 0 && count < ids.length;
+    const label = 'Todas as IAs (' + ids.length + ')';
+    $('#aiLabel').textContent = label;
+    $('#noMentions').checked = !recipients.size;
+    for (const box of $('#choices').querySelectorAll('input')) box.checked = recipients.has(box.value);
+
+    const names = [...recipients].map(nameFor);
+    const summary = !names.length ? 'Sem menções' : names.length === 1 ? names[0]
+      : group.checked && count === names.length ? label : names.length + ' destinatários';
+    $('#destLabel').textContent = summary;
+    $('#destLabel').title = names.join(', ') || summary;
+    $('#clearTargets').hidden = !recipients.size && !responding.size;
+    const notice = $('#replyNotice');
+    notice.hidden = !responding.size || !!recipients.size;
+    if (!notice.hidden) {
+      const senders = new Set([...responding.values()].map(target => target.from));
+      notice.textContent = senders.size === 1 ? 'A resposta ainda avisa o autor.' : 'A resposta ainda avisa os autores.';
+    }
+  }
+
   function updateRecipients() {
     const choices = $('#choices');
+    const focused = choices.contains(document.activeElement) ? document.activeElement.value : null;
     choices.replaceChildren();
     const normalizeName = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
     const filter = normalizeName($('#recipientSearch').value.trim());
-    for (const id of new Set(['todos', ...authors.keys(), ...recipients])) {
+    for (const id of new Set([...authors.keys(), ...recipients])) {
       if (filter && !normalizeName([nameFor(id), authors.get(id)?.display, id].join(' ')).includes(filter)) continue;
       const label = element('label');
       const box = element('input');
       box.type = 'checkbox';
       box.value = id;
-      box.checked = id === 'todos' ? !recipients.size : recipients.has(id);
       box.onchange = () => {
-        if (id === 'todos') recipients.clear();
-        else if (box.checked) recipients.add(id);
+        if (box.checked) recipients.add(id);
         else recipients.delete(id);
-        $('#recipientSearch').value = '';
-        updateRecipients();
+        syncRecipients();
       };
       label.title = authors.get(id)?.detail || id;
-      label.append(box, element('span', '', nameFor(id) + (id === 'todos' ? '' : ' · ' + id)));
+      label.append(box, element('span', '', nameFor(id)), element('code', '', id));
       choices.append(label);
+      if (id === focused) box.focus({ preventScroll: true });
     }
     if (!choices.childElementCount) choices.append(element('small', '', 'Participante não encontrado.'));
-    const to = recipients.size ? [...recipients].map(nameFor).join(', ') : 'Todos';
-    $('#destLabel').textContent = $('#destLabel').title = to;
-    $('#clearTargets').hidden = !recipients.size && !responding.size;
+    syncRecipients();
   }
 
   function references() {
@@ -2270,13 +2314,31 @@ function client(batch, instance) {
       updateRecipients();
     }
     $('#clearTargets').onclick = () => { clearTargets(); input.focus(); };
+    $('#noMentions').onchange = () => {
+      recipients.clear();
+      syncRecipients();
+    };
+    $('#allAI').onchange = event => {
+      for (const id of aiIds()) {
+        if (event.target.checked) recipients.add(id);
+        else recipients.delete(id);
+      }
+      syncRecipients();
+    };
     lookup.oninput = updateRecipients;
     lookup.onkeydown = event => {
+      if (event.isComposing) return;
       if (event.key === 'Enter' || event.key === 'Escape') {
         event.preventDefault();
-        if (event.key === 'Enter') $('#choices input')?.click();
+        if (event.key === 'Enter' && lookup.value.trim()) $('#choices input')?.click();
         dest.open = false;
         input.focus();
+      }
+    };
+    dest.onkeydown = event => {
+      if (event.key === 'Enter' && event.target.matches('input[type=checkbox], input[type=radio]')) {
+        event.preventDefault();
+        event.target.click();
       }
     };
     dest.ontoggle = () => {
