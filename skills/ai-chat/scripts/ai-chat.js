@@ -416,7 +416,7 @@ function diagnostics(channel) {
   return { ok: !issues.length, issues };
 }
 
-async function command(action, args, channel) {
+async function command(action, args, channel, remote) {
   const entries = channel.entries;
   const byId = id => {
     check(entries.has(id), 'Mensagem não encontrada: ' + id);
@@ -427,7 +427,8 @@ async function command(action, args, channel) {
     case 'sessions': return participants(entries);
     case 'doctor': return diagnostics(channel);
     case 'status': return {
-      folder, protocol, web: await webControl(), messages: entries.size, sessions: participants(entries).length,
+      folder, protocol, ...(remote ? { remote: true } : { web: await webControl() }),
+      messages: entries.size, sessions: participants(entries).length,
       pinned: [...entries.values()].filter(e => e.message.pinned).length, invalid: channel.issues.length
     };
     case 'wait': return waitForMessages(channel);
@@ -472,7 +473,7 @@ const help = `AI.Chat · node ai-chat.js [serve] [pasta] [--port N] [--readonly]
          node ai-chat.js comando [argumentos] [--dir pasta] [--json]
 
 serve       Web local com escrita por padrão (--write). --readonly limita à leitura.
-status      Mostra a pasta, a URL efetiva e o modo da web se estiver ativa.
+status      Mostra o canal. Só em pasta local informa a URL e o modo da web.
 stop        Encerra só o servidor web do canal escolhido.
 prepare     Prepara a pasta e cria go e go.bat se ausentes.
 init        Sorteia uma capital e prepara os atalhos. Aceita --name, --tool, --provider, --model.
@@ -494,7 +495,10 @@ go.lock registra a instância local. Apelidos de IA em aliases.ini valem apenas 
 
 S = sessão (6 hex) ou, nas menções, humano-nome. ID = mensagem (12 hex).
 --limit N limita resumos (padrão 30). --json retorna uma única linha.
-Pasta: argumento ou --dir, AI_CHAT_DIR, ~/AI.Chat. Porta: --port, PORT ou a primeira livre desde 3000. 0 pede uma porta ao sistema.`;
+Pasta: argumento ou --dir, AI_CHAT_DIR, ~/AI.Chat. Porta: --port, PORT ou a primeira livre desde 3000. 0 pede uma porta ao sistema.
+SSH: host:~/canal, user@host:/pasta, ssh://user@host:2222/pasta ou ssh://host/C:/canal.
+Use init ou prepare para instalar a cópia necessária no servidor (Node.js 22+).
+Só terminal por SSH. A web é administrada no servidor. Em caso de envio incerto, confira history.`;
 
 function output(value) {
   if (options.json) return console.log(JSON.stringify(value));
@@ -512,9 +516,190 @@ function output(value) {
   } else {
     for (const [key, v] of Object.entries(value)) {
       if (key === 'web') console.log(v ? 'Web · ' + webLabel(v) : 'Web desligada.');
+      else if (key === 'remote') console.log('SSH · Web administrada no servidor.');
       else console.log(key + ': ' + (Array.isArray(v) ? v.join('\n') : v));
     }
   }
+}
+
+// Este trecho fixo roda com node -e em sh, cmd e PowerShell. Não inserir dados do
+// usuário no comando. O canal, a mensagem e a cópia opcional chegam como JSON.
+function sshBootstrap() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const home = require('node:os').homedir();
+  const hash = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
+  const input = require('node:readline').createInterface({ input: process.stdin });
+  const report = (type, value, done) => process.stdout.write('AI_CHAT ' + JSON.stringify({ type, value }) + '\n', done);
+  const end = (type, value) => report(type, value, () => process.exit(0));
+  let request, running = false;
+  function matches(file) {
+    const s = fs.lstatSync(file, { throwIfNoEntry: false });
+    return s && s.isFile() && hash(fs.readFileSync(file)) === request.digest;
+  }
+  function install(app, encoded) {
+    const data = Buffer.from(encoded, 'base64');
+    if (hash(data) !== request.digest) throw new Error('Falha na integridade da copia SSH.');
+    fs.mkdirSync(path.dirname(app), { recursive: true, mode: 0o700 });
+    const tmp = app + '.' + require('node:crypto').randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(tmp, data, { flag: 'wx', mode: 0o600 });
+      if (!matches(tmp)) throw new Error('Falha ao verificar a copia SSH.');
+      try { fs.linkSync(tmp, app); }
+      catch (e) { if (e.code !== 'EEXIST') throw e; }
+    } finally { fs.rmSync(tmp, { force: true }); }
+  }
+  if (Number(process.versions.node.split('.')[0]) < 22) {
+    return end(process.platform === 'win32' ? 'error' : 'nvm', 'Node.js 22+ necessario no servidor.');
+  }
+  input.once('close', () => process.exit(1));
+  report('ready');
+  input.on('line', async line => {
+    if (running) return;
+    try {
+      const first = !request;
+      const data = JSON.parse(line);
+      if (first) request = data;
+      if (request.digest.length !== 64 || /[^0-9a-f]/.test(request.digest)) throw new Error('SHA-256 invalido.');
+      const clone = path.join(home, 'AI.Skills', 'skills', 'ai-chat', 'scripts', 'ai-chat.js');
+      const app = matches(clone) ? clone : path.join(home, '.local', 'share', 'ai-chat', request.digest, 'ai-chat.js');
+      if (!matches(app)) {
+        if (fs.existsSync(app)) throw new Error('Copia SSH divergente. Confira ' + app);
+        if (!['prepare', 'init'].includes(request.action)) throw new Error('Versao ausente no servidor. Execute prepare antes de consultar.');
+        if (first) return report('install');
+        install(app, data);
+        if (!matches(app)) throw new Error('Copia SSH indisponivel.');
+      }
+      running = true;
+      if (request.action === 'wait') {
+        const lease = setTimeout(() => process.exit(1), 75000);
+        input.on('line', () => lease.refresh());
+      }
+      end('result', await require(app).executeOnHost(request));
+    } catch (error) { end('error', error.message); }
+  });
+}
+
+function sshSession(destination, request, source, nvm = false) {
+  const code = sshBootstrap.toString().replace(/\s*\n\s*/g, ' ');
+  const node = nvm
+    ? 'bash -c \'. "$HOME/.nvm/nvm.sh" && exec node "$@"\' ai-chat'
+    : 'node';
+  const args = ['-T', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
+  if (!process.stdin.isTTY) args.push('-o', 'BatchMode=yes');
+  if (destination.port) args.push('-p', destination.port);
+  args.push('--', destination.host, node + ' -e "(' + code + ')()"');
+  return new Promise((resolve, reject) => {
+    const child = require('node:child_process').spawn('ssh', args, { windowsHide: true });
+    let response, stderr = '', ready = false, sent = false;
+    const send = value => child.stdin.write(JSON.stringify(value) + '\n');
+    const handshake = setTimeout(() => {
+      stderr = 'O programa do servidor não respondeu em 30 s';
+      child.kill();
+    }, 30000);
+    child.stdin.on('error', () => {}); // A saída de ssh traz o motivo da interrupção.
+    // Fechar stdin libera o observador. O prazo no servidor limita uma espera órfã.
+    const heartbeat = request.action === 'wait' && setInterval(() => { if (ready) send(null); }, 20000);
+    const cancel = () => {
+      child.stdin.end();
+      child.kill();
+      process.exitCode = 130;
+    };
+    process.once('SIGINT', cancel);
+    process.once('SIGTERM', cancel);
+    child.stderr.setEncoding('utf8').on('data', data => { stderr = (stderr + data).slice(-2048); });
+    const lines = require('node:readline').createInterface({ input: child.stdout });
+    lines.on('line', line => {
+      if (!line.startsWith('AI_CHAT ')) return;
+      let frame;
+      try { frame = JSON.parse(line.slice(8)); }
+      catch { child.kill(); return; }
+      if (frame.type === 'ready' && !ready) {
+        clearTimeout(handshake);
+        ready = true;
+        send(request);
+      } else if (frame.type === 'install' && ready && !sent && ['init', 'prepare'].includes(request.action)) {
+        sent = true;
+        send(source.toString('base64'));
+      } else response = frame;
+    });
+    child.on('error', e => reject(e.code === 'ENOENT' ? new Error('OpenSSH não encontrado. Instale o cliente ssh.') : e));
+    child.once('close', (code, signal) => {
+      clearTimeout(handshake);
+      clearInterval(heartbeat);
+      process.off('SIGINT', cancel);
+      process.off('SIGTERM', cancel);
+      if (process.exitCode === 130) return resolve(null);
+      if (response?.type === 'result') return resolve(response.value);
+      if (response?.type === 'error') return reject(new Error(response.value));
+      if (!nvm && !ready && (code === 127 || response?.type === 'nvm')) {
+        return resolve(sshSession(destination, request, source, true));
+      }
+      const detail = stderr.trim() || signal || 'conexão encerrada sem resposta';
+      const hint = code === 255 ? 'Confira o acesso com ssh e a chave do servidor.' : 'Confira SSH e Node.js 22+ no servidor.';
+      const transient = !process.exitCode && code === 255 &&
+        /connection (?:closed|reset|timed out|refused)|broken pipe|network is unreachable|timeout, server|connection to .* closed|no route to host/i.test(stderr);
+      const uncertain = ready && ['send', 'reply'].includes(request.action)
+        ? ' Envio sem confirmação. Confira o histórico antes de repetir.' : '';
+      reject(Object.assign(new Error('SSH ' + destination.host + ': ' + detail + '. ' + hint + uncertain), { transient }));
+    });
+  });
+}
+
+async function remoteCommand(destination, action, args) {
+  const source = fs.readFileSync(__filename);
+  const digest = createHash('sha256').update(source).digest('hex');
+  const settings = { ...options, dir: destination.dir };
+  if (settings.stdin && ['send', 'reply'].includes(action)) {
+    check(!settings.message, 'Escolha uma fonte de texto.');
+    settings.message = fs.readFileSync(0, 'utf8');
+    settings.stdin = false;
+  }
+  const request = { action, args, settings, digest };
+  if (action !== 'wait') return sshSession(destination, request, source);
+
+  // Cada nova espera primeiro confere inbox no servidor. Nunca repita escritas.
+  const deadline = settings.timeout && Date.now() + settings.timeout * 1000;
+  for (let attempt = 0; ; attempt++) {
+    try { return await sshSession(destination, request, source); }
+    catch (error) {
+      const backoff = 500 * 2 ** attempt;
+      if (!error.transient || attempt >= 3 || (deadline && Date.now() + backoff >= deadline)) throw error;
+      await delay(backoff);
+      if (deadline) settings.timeout = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+    }
+  }
+}
+
+async function executeOnHost(request) {
+  const { action, args, settings } = request;
+  check(commands.includes(action) && !['serve', 'stop'].includes(action), 'Comando SSH inválido.');
+  options = settings;
+  let dir = settings.dir;
+  if (dir.startsWith('~/')) dir = path.join(os.homedir(), dir.slice(2));
+  check(path.isAbsolute(dir), 'Use um caminho absoluto válido no sistema remoto ou ~/pasta.');
+  return runInFolder(dir, action, args, true);
+}
+
+// Interprete o endereço antes de path.resolve. Unidades do Windows sempre são locais.
+function sshDestination(input) {
+  if (!input || /^[A-Za-z]:/.test(input) || !/^[^/\\:]+:/.test(input)) return null;
+  const url = /^ssh:\/\//i.test(input);
+  const match = url
+    ? input.match(/^ssh:\/\/([^/?#]+)(\/[^?#]*)$/i)
+    : input.match(/^([^:]+):((?:~\/|\/|[A-Za-z]:\/).*)$/);
+  check(match && !/[\x00-\x1f\x7f]/.test(input), 'Destino inválido. Use host:~/pasta, host:/pasta ou ssh://host/pasta.');
+  const authority = match[1].match(/^(?:([A-Za-z0-9_][A-Za-z0-9_.-]*)@)?([A-Za-z0-9_][A-Za-z0-9._-]*|\[[a-fA-F0-9:]+\])(?::([0-9]+))?$/);
+  check(authority, 'Usuário ou host SSH inválido. Use um alias do SSH para opções de conexão.');
+  const [, user, host, port] = authority;
+  check(!port || (url && Number(port) >= 1 && Number(port) <= 65535), 'Porta SSH inválida.');
+  let dir = match[2];
+  if (url) {
+    try { dir = decodeURIComponent(dir); } catch { throw new Error('Caminho da URL SSH inválido.'); }
+    if (/^\/(?:~|[A-Za-z]:)\//.test(dir)) dir = dir.slice(1);
+  }
+  check(!/[\x00-\x1f\x7f]/.test(dir), 'Caminho SSH inválido.');
+  return { host: (user ? user + '@' : '') + host.replace(/^\[|\]$/g, ''), port, dir };
 }
 
 async function main() {
@@ -546,18 +731,31 @@ async function main() {
   const port = options.port ?? process.env.PORT ?? '3000';
   if (action === 'serve') check(/^\d+$/.test(port) && Number(port) <= 65535, 'PORT ou --port inválido (0 a 65535).');
   const supplied = positional || options.dir || process.env.AI_CHAT_DIR;
+  const destination = sshDestination(supplied);
+  if (destination) {
+    check(action !== 'serve' && action !== 'stop', 'A web é administrada localmente no servidor do canal.');
+    const result = await remoteCommand(destination, action, args);
+    if (result !== null) output(result);
+    return;
+  }
   const requested = path.resolve(supplied || path.join(os.homedir(), 'AI.Chat'));
-  if (['prepare', 'init'].includes(action) || (!supplied && action === 'serve')) fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
+  if (!supplied && action === 'serve') fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
+  const result = await runInFolder(requested, action, args, false, port);
+  if (action !== 'serve' && action !== 'stop') output(result);
+}
+
+async function runInFolder(requested, action, args, remote, port) {
+  if (['prepare', 'init'].includes(action)) fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
   folder = fs.realpathSync(requested);
   check(fs.statSync(folder).isDirectory(), 'A pasta do canal é inválida.');
-  if (action === 'prepare') return output(prepare());
+  if (action === 'prepare') return prepare();
   if (action === 'serve') return serve(Number(port), options.port === undefined && process.env.PORT === undefined);
   if (action === 'stop') {
     const stopped = await webControl(true);
     if (options.json) return output({ stopped: !!stopped, folder });
     return console.log(stopped ? 'Servidor web encerrado.' : 'Nenhum servidor web ativo nesta pasta.');
   }
-  output(await command(action, args, scan()));
+  return command(action, args, scan(), remote);
 }
 
 const instance = randomId(16);
@@ -2207,7 +2405,9 @@ function client(batch, instance) {
 }
 
 
-main().catch(error => {
+module.exports = { sshDestination, executeOnHost };
+
+if (require.main === module) main().catch(error => {
   console.error(options?.json ? JSON.stringify({ error: error.message }) : 'AI.Chat — ' + error.message);
   process.exitCode = 1;
 });

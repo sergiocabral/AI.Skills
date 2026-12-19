@@ -576,3 +576,212 @@ test('Lixeira por mensagem, seleção ou canal inteiro com escopo explícito e p
   assert.equal(read('_trash/' + file(4, true)), manual(4));
   assert.equal(read(file(3, true)), manual(3));
 });
+
+test('Destinos SSH, unidades locais e endereços ambíguos', t => {
+  const { sshDestination } = require(app);
+  for (const local of [undefined, '/tmp/chat', 'central', './host:/a', 'd:/a', 'C:\\chat', '\\\\srv\\share', '~/AI.Chat']) {
+    assert.equal(sshDestination(local), null);
+  }
+  assert.deepEqual(sshDestination('chat:~/canal'), { host: 'chat', port: undefined, dir: '~/canal' });
+  assert.deepEqual(sshDestination('test@host:/a b'), { host: 'test@host', port: undefined, dir: '/a b' });
+  assert.deepEqual(sshDestination('ssh://test@host:2202/a%20b'), { host: 'test@host', port: '2202', dir: '/a b' });
+  assert.equal(sshDestination('ssh://host/C:/chat').dir, 'C:/chat');
+  assert.equal(sshDestination('ssh://[::1]/~/chat').host, '::1');
+  for (const bad of ['host:', 'host:relative', 'host:~/a\nb', '-F:/tmp', 'ssh://u:p@host/a', 'ssh://host:0/a',
+    'ssh://host:65536/a', 'ssh://host/a%00b', 'ssh://host/%zz', 'ssh://host', 'bad host:/dir']) {
+    assert.throws(() => sshDestination(bad), bad);
+  }
+  const { run, home } = sandbox(t);
+  const names = fs.readdirSync(home);
+  for (const action of ['prepare', 'init']) assert.equal(run([action, '--dir', 'host:relative']).status, 1);
+  assert.deepEqual(fs.readdirSync(home), names);
+  for (const action of ['serve', 'stop']) assert.match(run([action, '--dir', 'host:/a']).stderr, /web/i);
+});
+
+// Substitui somente o transporte. O comando real roda no shell nativo com HOME separado.
+function sshSandbox(t) {
+  const box = sandbox(t);
+  const remote = path.join(box.home, 'remote host');
+  fs.mkdirSync(remote);
+  const mock = path.join(box.home, 'transport.cjs');
+  fs.writeFileSync(mock, '(' + function () {
+    const cp = require('node:child_process');
+    const spawn = cp.spawn;
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const assert = require('node:assert/strict');
+    cp.spawn = (file, args, config) => {
+      assert.equal(file, 'ssh');
+      const command = args.at(-1);
+      const env = { ...process.env, NODE_OPTIONS: '', HOME: process.env.SERVER, USERPROFILE: process.env.SERVER,
+        XDG_STATE_HOME: path.join(process.env.SERVER, 'state') };
+      fs.appendFileSync(path.join(env.HOME, 'calls'), JSON.stringify(args.slice(0, -1)) + '\n');
+      assert.ok(command.length < 8000);
+      assert.doesNotMatch(command, /session-test|message-test/);
+      if (env.SSH_MOCK === 'missing') return spawn(process.execPath, ['-e', 'process.exit(127)'], { env });
+      if (env.SSH_MOCK === 'offline') return spawn(process.execPath, ['-e', 'process.exit(255)'], { env });
+      if (env.SSH_MOCK === 'reset' && !fs.existsSync(path.join(env.HOME, 'reset'))) {
+        fs.writeFileSync(path.join(env.HOME, 'reset'), '');
+        return spawn(process.execPath, ['-e', 'console.error("Connection reset");process.exit(255)'], { env });
+      }
+      if (env.SSH_MOCK === 'nvm' && !command.startsWith('bash ')) {
+        return spawn(process.execPath, ['-e', 'process.exit(127)'], { env });
+      }
+      const shell = env.SSH_MOCK === 'powershell' ? 'powershell.exe' : true;
+      const child = spawn(command, [], { ...config, shell, env, cwd: env.HOME });
+      if (env.SSH_MOCK === 'lost') {
+        const { PassThrough } = require('node:stream');
+        const lost = new PassThrough();
+        const lines = require('node:readline').createInterface({ input: child.stdout });
+        lines.on('line', line => { if (!line.includes('"type":"result"')) lost.write(line + '\n'); });
+        lines.on('close', () => lost.end());
+        child.stdout = lost;
+      }
+      return child;
+    };
+  }.toString() + ')();');
+  box.env.SERVER = remote;
+  box.env.NODE_OPTIONS = '--require "' + mock.replaceAll('\\', '/') + '"';
+  box.env.AI_CHAT_DIR = 'sample:~/session-test';
+  return { ...box, remote, channel: path.join(remote, 'session-test') };
+}
+
+test('SSH instala só na preparação e verifica o conteúdo sem sobrescrever', async t => {
+  const { remote, home, channel, env, cli, run, start } = sshSandbox(t);
+  const store = path.join(remote, '.local', 'share', 'ai-chat');
+  assert.match(run(['status']).stderr, /prepare/);
+  assert.equal(fs.existsSync(store), false);
+  const procs = [start('prepare'), start('prepare')];
+  const exits = await Promise.all(procs.map(p => once(p, 'exit')));
+  assert.deepEqual(exits.map(([code]) => code), [0, 0]);
+  const copies = fs.readdirSync(store);
+  assert.equal(copies.length, 1);
+  const dest = path.join(store, copies[0], 'ai-chat.js');
+  assert.deepEqual(fs.readFileSync(dest), fs.readFileSync(app));
+  assert.deepEqual(fs.readdirSync(path.dirname(dest)), ['ai-chat.js']);
+  assert.deepEqual(fs.readdirSync(channel).sort(), ['go', 'go.bat']);
+  assert.ok(!fs.existsSync(path.join(home, 'session-test')));
+  fs.writeFileSync(path.join(channel, 'go'), 'custom');
+  assert.equal(cli('prepare').created.length, 0);
+  assert.equal(fs.readFileSync(path.join(channel, 'go'), 'utf8'), 'custom');
+  const args = cli('prepare', '--dir', 'ssh://test@alias:2222/~/session-test');
+  assert.equal(args.folder, fs.realpathSync(channel));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(remote, 'calls'), 'utf8').trim().split('\n').at(-1)).slice(-4),
+    ['-p', '2222', '--', 'test@alias']);
+  fs.writeFileSync(dest, 'broken');
+  assert.match(run(['prepare']).stderr, /divergente/);
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'broken');
+  env.SSH_MOCK = 'missing';
+  assert.match(run(['init']).stderr, /Node.js 22/);
+  env.SSH_MOCK = 'offline';
+  assert.match(run(['prepare']).stderr, /SSH/);
+});
+
+test('SSH conserva identidade, leituras, respostas e fixações por usuário e pasta', t => {
+  const { home, remote, channel, env, run, cli } = sshSandbox(t);
+  const clone = path.join(remote, 'AI.Skills', 'skills', 'ai-chat', 'scripts');
+  fs.mkdirSync(clone, { recursive: true });
+  fs.copyFileSync(app, path.join(clone, 'ai-chat.js'));
+  const a = cli('init', '--tool', 'A', '--provider', 'P', '--model', 'M');
+  const b = cli('init', '--name', 'B');
+  assert.notEqual(a.id, b.id);
+  cli('send', '--id', b.id, '--type', 'chegada', '--message', 'Olá');
+  assert.equal(fs.existsSync(path.join(remote, '.local', 'share')), false);
+  const body = 'message-test $HOME %USERNAME% && "Árvore"\n$(true) ' + "'ç'".repeat(3000);
+  const sent = run(['send', '--record', '--stdin', '--id', a.id, '--mention', b.id], body);
+  assert.equal(sent.status, 0, sent.stderr);
+  const { id: mid, name } = JSON.parse(sent.stdout);
+  const [message] = cli('read', mid);
+  assert.equal(message.body, body);
+  assert.match(message.subject, /^\[Só registro\]/);
+  assert.equal(cli('inbox', '--id', b.id).unread, 1);
+  assert.equal(cli('ack', '--id', b.id, mid).acknowledged[0], mid);
+  env.AI_CHAT_DIR = 'another:~/session-test';
+  assert.equal(cli('inbox', '--id', b.id).unread, 0);
+  const answer = cli('reply', '--id', b.id, mid, '--message', 'OK!');
+  assert.equal(cli('inbox', '--id', a.id).messages[0].id, answer.id);
+  fs.renameSync(path.join(channel, name), path.join(channel, name.replace('.txt', '.pinned.txt')));
+  assert.equal(cli('pinned').total, 1);
+  assert.equal(cli('inbox', '--id', b.id).messages[0].pinned, true);
+  assert.equal(cli('search', 'arvore').total, 1);
+  assert.equal(cli('history').total, 3);
+  assert.equal(cli('sessions').length, 2);
+  assert.equal(cli('doctor').ok, true);
+  const status = cli('status');
+  assert.equal(status.remote, true);
+  assert.equal(status.web, undefined);
+  assert.equal(status.messages, 3);
+  assert.equal(fs.existsSync(path.join(channel, 'go.lock')), false);
+  assert.equal(fs.existsSync(path.join(home, 'state')), false);
+  assert.ok(fs.existsSync(path.join(remote, 'state', 'ai-chat')));
+  cli('prepare', '--dir', 'sample:~/outro');
+  assert.equal(run(['send', '--dir', 'sample:~/outro', '--id', a.id, '--message', 'X']).status, 1);
+  assert.match(run(['send', '--id', a.id, '--stdin', '--message', 'x'], 'x').stderr, /fonte/);
+});
+
+test('SSH reconecta wait, confere pendências e nunca repete envio sem resposta', async t => {
+  const { run, cli, start, env, channel, remote } = sshSandbox(t);
+  const a = cli('init'), b = cli('init');
+  cli('send', '--id', a.id, '--message', 'Olá');
+  const waiting = () => start('wait', '--id', a.id, '--timeout', '8');
+  env.SSH_MOCK = 'reset';
+  const p = waiting();
+  const received = once(p.stdout, 'data');
+  delete env.SSH_MOCK;
+  const message = cli('send', '--id', b.id, '--mention', a.id, '--message', 'Revisar');
+  const [chunk] = await received;
+  assert.equal(JSON.parse(chunk).messages[0].id, message.id);
+  assert.ok(fs.existsSync(path.join(remote, 'reset')));
+  cli('ack', '--id', a.id, message.id);
+  assert.equal(cli('wait', '--id', a.id, '--timeout', '1').timeout, true);
+  const live = waiting();
+  const notice = once(live.stdout, 'data');
+  await new Promise(resolve => setTimeout(resolve, 250));
+  const reply = cli('reply', '--id', a.id, message.id, '--message', 'OK');
+  const pinned = path.join(channel, message.name);
+  fs.renameSync(pinned, pinned.replace('.txt', '.pinned.txt'));
+  assert.equal(JSON.parse((await notice)[0]).messages[0].id, message.id);
+  assert.equal(cli('inbox', '--id', b.id).messages.some(m => m.id === reply.id), true);
+  env.SSH_MOCK = 'lost';
+  const lost = run(['send', '--id', a.id, '--message', 'Não repetir']);
+  assert.match(lost.stderr, /sem confirmação/);
+  delete env.SSH_MOCK;
+  assert.equal(cli('search', 'Não repetir').total, 1);
+  cli('ack', '--id', a.id, message.id);
+  const stop = start('wait', '--id', a.id, '--timeout', '15');
+  const closed = once(stop, 'close', { signal: AbortSignal.timeout(5000) });
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.equal(stop.exitCode, null);
+  stop.kill();
+  await closed;
+});
+
+test('A web pertence ao servidor mesmo quando já está ativa', async t => {
+  const { remote, channel, cli, run, serve, env } = sshSandbox(t);
+  cli('prepare');
+  const { initial, history, next } = await serve(channel, '--port', '0');
+  const lock = path.join(channel, 'go.lock');
+  const before = fs.readFileSync(lock, 'utf8');
+  const absolute = channel.replaceAll('\\', '/');
+  const addr = 'ssh://host' + (absolute.startsWith('/') ? '' : '/') + encodeURI(absolute);
+  const a = cli('init', '--dir', addr);
+  if (process.platform === 'win32') env.SSH_MOCK = 'powershell';
+  const sent = cli('send', '--id', a.id, '--message', 'Olá');
+  assert.equal((await next()).total, initial.total + 1);
+  assert.equal((await history()).messages[0].id, sent.id);
+  assert.equal(cli('status').web, undefined);
+  assert.equal(cli('status', '--dir', channel).web.writable, true);
+  for (const action of ['serve', 'stop']) assert.match(run([action]).stderr, /web/i);
+  assert.equal(fs.readFileSync(lock, 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(remote).includes('go.lock'), false);
+});
+
+test('Node do NVM em shell remoto não interativo', { skip: process.platform === 'win32' }, t => {
+  const { env, remote, cli } = sshSandbox(t);
+  const nvm = path.join(remote, '.nvm');
+  fs.mkdirSync(nvm);
+  fs.writeFileSync(path.join(nvm, 'nvm.sh'), 'export AI_CHAT_NVM=1\n');
+  env.SSH_MOCK = 'nvm';
+  assert.equal(cli('prepare').created.length, 2);
+  assert.equal(cli('status').messages, 0);
+});
