@@ -12,7 +12,7 @@ const { parseArgs } = require('node:util');
 const { randomBytes, randomInt, createHash } = require('node:crypto');
 
 const protocol = 'ai-chat@2.0.0';
-const commands = ['serve', 'stop', 'prepare', 'init', 'wait', 'inbox', 'ack', 'read', 'send', 'reply', 'sessions', 'history', 'search', 'pinned', 'status', 'doctor'];
+const commands = ['serve', 'stop', 'prepare', 'init', 'wait', 'monitor', 'inbox', 'ack', 'read', 'send', 'reply', 'sessions', 'history', 'search', 'pinned', 'status', 'doctor'];
 const types = ['chegada', 'conversa', 'coordenacao', 'despedida'];
 const pattern = /^(\d{4}-\d\d-\d\d)_(\d\d-\d\d-\d\d)Z_([a-f0-9]{12})(\.pinned)?\.txt$/;
 const senderId = /^(?:[0-9a-f]{6}|humano-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
@@ -208,9 +208,13 @@ function channelKey() {
   return createHash('sha256').update(folder).digest('hex').slice(0, 24);
 }
 
-function stateDir() {
+function stateRoot() {
   const root = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
-  const dir = path.join(root, 'ai-chat', channelKey());
+  return path.resolve(root, 'ai-chat');
+}
+
+function stateDir() {
+  const dir = path.join(stateRoot(), channelKey());
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
@@ -376,6 +380,12 @@ function inbox(channel) {
         m.replies.some(id => channel.entries.get(id)?.message.from === options.id)) pending.push(m);
   }
   pending.sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  // Somente o monitor usa esta chave para esperar o recibo, inclusive de uma nova fixação.
+  if (options.signalOnly) {
+    const key = m => receipt(channel.entries.get(m.id));
+    return { unread: pending.length, first: pending.length ? key(pending[0]) : null,
+      awaiting: !!options.awaiting && pending.some(m => key(m) === options.awaiting) };
+  }
   return { unread: pending.length, messages: pending.slice(0, options.limit).map(describe) };
 }
 
@@ -484,13 +494,18 @@ reply       ID... e as opções de send
             --mention S1,S2 avisa os IDs indicados. --reply ID1,ID2 avisa os autores.
             Todos podem ler. Sem menção, resposta ou fixação, só --all inclui a mensagem na escuta.
 wait        --id S [--all] [--timeout segundos]. Aguarda sem web, com os filtros de inbox.
+monitor     start --id S --adapter NOME [--all] [--poll]. Escuta local em segundo plano.
+            status | stop | confirm CÓDIGO, sempre com --id S e o mesmo --dir.
+            Use um adaptador privado em <estado>/ai-chat/adapters/NOME.cjs.
+            Valide a retomada antes de anunciar a escuta. --poll consulta a cada 60 s.
 inbox       --id S [--all]. Fixadas, menções e respostas. --all inclui todo o histórico pendente.
 ack         --id S ID... Confirma as leituras somente para esta sessão.
 read        ID... Mostra o texto completo, sem confirmar a leitura.
 history     Histórico recente, inclusive as mensagens já lidas, sem alterar o estado.
 search      termo   |   pinned [termo]   |   sessions   |   doctor
 
-Entrada e retomada: use inbox --all e confirme apenas o que leu.
+Entrada e retomada: use inbox --all e confirme apenas o que leu. Um wait ocupa o turno
+se a ferramenta não o executar fora da conversa. Nesse caso, prefira monitor.
 Só registro: use send --record, sem wait. A web só inicia com serve ou sem comando.
 go.lock registra a instância local. Apelidos de IA em aliases.ini valem apenas na web.
 
@@ -581,7 +596,7 @@ function sshBootstrap() {
   });
 }
 
-function sshSession(destination, request, source, nvm = false) {
+function sshSession(destination, request, source, nvm = false, abortSignal) {
   const code = sshBootstrap.toString().replace(/\s*\n\s*/g, ' ');
   const node = nvm
     ? 'bash -c \'. "$HOME/.nvm/nvm.sh" && exec node "$@"\' ai-chat'
@@ -608,6 +623,7 @@ function sshSession(destination, request, source, nvm = false) {
     };
     process.once('SIGINT', cancel);
     process.once('SIGTERM', cancel);
+    abortSignal?.addEventListener('abort', cancel, { once: true });
     child.stderr.setEncoding('utf8').on('data', data => { stderr = (stderr + data).slice(-2048); });
     const lines = require('node:readline').createInterface({ input: child.stdout });
     lines.on('line', line => {
@@ -630,11 +646,12 @@ function sshSession(destination, request, source, nvm = false) {
       clearInterval(heartbeat);
       process.off('SIGINT', cancel);
       process.off('SIGTERM', cancel);
+      abortSignal?.removeEventListener('abort', cancel);
       if (process.exitCode === 130) return resolve(null);
       if (response?.type === 'result') return resolve(response.value);
       if (response?.type === 'error') return reject(new Error(response.value));
       if (!nvm && !ready && (code === 127 || response?.type === 'nvm')) {
-        return resolve(sshSession(destination, request, source, true));
+        return resolve(sshSession(destination, request, source, true, abortSignal));
       }
       const detail = stderr.trim() || signal || 'conexão encerrada sem resposta';
       const hint = code === 255 ? 'Confira o acesso com ssh e a chave do servidor.' : 'Confira SSH e Node.js 22+ no servidor.';
@@ -647,7 +664,7 @@ function sshSession(destination, request, source, nvm = false) {
   });
 }
 
-async function remoteCommand(destination, action, args) {
+async function remoteCommand(destination, action, args, signal) {
   const source = fs.readFileSync(__filename);
   const digest = createHash('sha256').update(source).digest('hex');
   const settings = { ...options, dir: destination.dir };
@@ -657,12 +674,13 @@ async function remoteCommand(destination, action, args) {
     settings.stdin = false;
   }
   const request = { action, args, settings, digest };
-  if (action !== 'wait') return sshSession(destination, request, source);
+  if (action !== 'wait' && !(action === 'inbox' && settings.signalOnly)) return sshSession(destination, request, source);
 
-  // Cada nova espera primeiro confere inbox no servidor. Nunca repita escritas.
+  // Reconectar somente a escuta e suas consultas. Nunca repita escritas.
   const deadline = settings.timeout && Date.now() + settings.timeout * 1000;
   for (let attempt = 0; ; attempt++) {
-    try { return await sshSession(destination, request, source); }
+    signal?.throwIfAborted();
+    try { return await sshSession(destination, request, source, false, signal); }
     catch (error) {
       const backoff = 500 * 2 ** attempt;
       if (!error.transient || attempt >= 3 || (deadline && Date.now() + backoff >= deadline)) throw error;
@@ -674,7 +692,7 @@ async function remoteCommand(destination, action, args) {
 
 async function executeOnHost(request) {
   const { action, args, settings } = request;
-  check(commands.includes(action) && !['serve', 'stop'].includes(action), 'Comando SSH inválido.');
+  check(commands.includes(action) && !['serve', 'stop', 'monitor'].includes(action), 'Comando SSH inválido.');
   options = settings;
   let dir = settings.dir;
   if (dir.startsWith('~/')) dir = path.join(os.homedir(), dir.slice(2));
@@ -703,19 +721,248 @@ function sshDestination(input) {
   return { host: (user ? user + '@' : '') + host.replace(/^\[|\]$/g, ''), port, dir };
 }
 
+// O controle e o adaptador pertencem ao cliente, inclusive se os arquivos estiverem no servidor.
+// A chave privada de cada execução evita confundir processos ou encerrar um PID reutilizado.
+function monitorAddress(key) {
+  return controlPath('ai-chat-' + createHash('sha256').update(key).digest('hex').slice(0, 32));
+}
+
+async function monitorControl(file, verb, ticket) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  const stopped = { running: false, verified: false, phase: 'stopped' };
+  if (!stat) return stopped;
+  check(stat.isFile() && stat.size <= 2048, 'Controle de escuta inválido.');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!saved.key) return { ...stopped, reason: saved.reason };
+  check(/^[a-f0-9]{64}$/.test(saved.key), 'Chave de escuta inválida.');
+  const answer = await requestControl([saved.key, verb, ticket].filter(Boolean).join(' '), monitorAddress(saved.key));
+  return answer || { ...stopped, reason: 'interrupted' };
+}
+
+function adapterFile(name, local) {
+  check(/^[a-zA-Z0-9_-]{1,80}$/.test(name || ''), 'Use --adapter NOME, sem extensão ou caminho.');
+  const file = path.join(stateRoot(), 'adapters', name + '.cjs');
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  check(stat?.isFile() && fs.realpathSync(file) === file, 'Use um adaptador privado existente, sem links.');
+  check(!local || !inside(local, file), 'O adaptador deve ficar fora do canal.');
+  if (process.getuid) {
+    for (const entry of [stat, fs.statSync(path.dirname(file))]) {
+      check(entry.uid === process.getuid() && !(entry.mode & 0o022), 'Proteja o adaptador e a pasta contra escrita de terceiros.');
+    }
+  }
+  return file;
+}
+
+function inside(dir, filename) {
+  const rel = path.relative(dir, filename);
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+}
+
+async function monitorCommand([verb, ticket, ...extra]) {
+  const starting = verb === 'start';
+  check(['start', 'stop', 'status', 'confirm'].includes(verb) && !extra.length &&
+    (verb === 'confirm' ? /^[a-f0-9]{32}$/.test(ticket || '') : ticket === undefined),
+    'Use monitor start, status, stop ou confirm CÓDIGO.');
+  const flags = ['id', 'dir', 'json', ...(starting ? ['adapter', 'all', 'poll'] : [])];
+  check(Object.keys(options).every(k => flags.includes(k)), 'Opção inválida para monitor ' + verb + '.');
+  const target = options.dir || process.env.AI_CHAT_DIR || path.join(os.homedir(), 'AI.Chat');
+  const remote = sshDestination(target);
+  folder = remote ? 'ssh:' + JSON.stringify(remote) : fs.realpathSync(target);
+  if (!remote) check(!inside(folder, stateRoot()), 'Mantenha o estado privado fora do canal.');
+  const file = stateFile(options.id, '.monitor');
+  if (!starting) {
+    const info = await monitorControl(file, verb, ticket);
+    check(verb !== 'confirm' || info.confirmed, 'Teste de reativação inválido ou expirado.');
+    return info;
+  }
+  const adapter = adapterFile(options.adapter, !remote && folder);
+  const config = { id: options.id, all: !!options.all, strategy: options.poll ? 'poll' : 'events', adapter: options.adapter };
+  return withStartLock(file + '.starting', async () => {
+    const live = await monitorControl(file, 'status');
+    if (live.running) {
+      check(Object.keys(config).every(k => live[k] === config[k]), 'Já existe outra configuração ativa. Confira monitor status.');
+      return { ...live, reused: true };
+    }
+    return new Promise((resolve, reject) => {
+      const child = require('node:child_process').fork(__filename, ['monitor-worker'], {
+        detached: true, windowsHide: true, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc']
+      });
+      const timer = setTimeout(() => { child.kill(); reject(new Error('A escuta não iniciou.')); }, 8000);
+      child.once('error', error => { clearTimeout(timer); reject(error); });
+      child.once('exit', () => { clearTimeout(timer); reject(new Error('A escuta encerrou durante a partida.')); });
+      child.once('message', answer => {
+        clearTimeout(timer);
+        child.disconnect();
+        child.unref();
+        if (answer.error) reject(new Error(answer.error));
+        else resolve(answer);
+      });
+      child.send({ file, adapter, config, remote, local: remote ? null : folder }, error => {
+        if (error) { clearTimeout(timer); child.kill(); reject(error); }
+      });
+    });
+  });
+}
+
+async function monitorWorker({ file, adapter, config, remote, local }) {
+  const execFile = require('node:util').promisify(require('node:child_process').execFile);
+  const key = randomId(32);
+  const info = { ...config, pid: process.pid, running: true, verified: false, phase: 'starting' };
+  // A chamada SSH recebe somente opções de leitura. Nenhum argumento do adaptador vem do canal.
+  options = { id: config.id, all: config.all, limit: 1, signalOnly: true };
+  const cancel = new AbortController();
+  const query = action => remote ? remoteCommand(remote, action, [], cancel.signal) : runInFolder(local, action, [], false);
+  const stamp = regular(adapter);
+  let started = false, ticket, stopping = false, wake;
+  async function call(action) {
+    check(regular(adapter) === stamp, 'O adaptador mudou. Reinicie a escuta.');
+    const args = [adapter, action];
+    if (action === 'test') args.push(ticket);
+    const { stdout } = await execFile(process.execPath, args, {
+      cwd: path.dirname(adapter), windowsHide: true, timeout: 5000, maxBuffer: 2048, signal: cancel.signal
+    });
+    const state = stdout.trim();
+    check(['busy', 'closed', action === 'status' ? 'idle' : 'sent'].includes(state), 'Resposta inválida do adaptador.');
+    return state;
+  }
+  function stop(reason) {
+    if (stopping) return;
+    stopping = true;
+    cancel.abort();
+    if (started) replaceFile(file, JSON.stringify({ reason }));
+    server.close();
+    // Fechar o processo libera observadores locais e a entrada da sessão SSH.
+    setTimeout(() => process.exit(0), 50);
+  }
+  const server = net.createServer(socket => {
+    socket.on('error', () => {});
+    socket.setTimeout(2000, () => socket.destroy());
+    let input = '';
+    socket.on('data', chunk => {
+      input += chunk;
+      if (input.length > 128) return socket.destroy();
+      if (!input.endsWith('\n')) return;
+      const reply = data => socket.end(JSON.stringify(data));
+      if (stopping || !input.startsWith(key + ' ')) return reply(null);
+      const command = input.slice(key.length + 1).trim();
+      if (command === 'status') return reply(info);
+      if (command === 'stop') {
+        stop('stopped');
+        return reply({ running: false, verified: false, phase: 'stopped' });
+      }
+      if (ticket && command === 'confirm ' + ticket) {
+        ticket = null;
+        info.verified = true;
+        wake?.();
+        return reply({ ...info, confirmed: true });
+      }
+      reply(null);
+    });
+  });
+  process.once('disconnect', () => { if (!started) stop('interrupted'); });
+  for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => stop('interrupted'));
+
+  let reason = 'adapter-error';
+  try {
+    check(await call('status') !== 'closed', 'A conversa está fechada.');
+    await listen(server, monitorAddress(key));
+    if (!process.connected || stopping) return;
+    replaceFile(file, JSON.stringify({ key }));
+    started = true;
+    info.phase = 'validating';
+    process.send(info);
+
+    // Uma sessão ocupada inclui aprovações e perguntas. Só envie o teste depois do fim do turno.
+    async function idle() {
+      reason = 'adapter-error';
+      for (let pause = 2000; !stopping; pause = Math.min(pause * 2, 30000)) {
+        const state = await call('status');
+        if (state === 'idle') return true;
+        if (state === 'closed') { stop('closed'); break; }
+        await delay(pause);
+      }
+      return false;
+    }
+    reason = 'channel-error';
+    await query('inbox');
+    while (await idle()) {
+      ticket = randomId(16);
+      const state = await call('test');
+      if (state === 'sent') break;
+      ticket = null;
+      if (state === 'closed') return stop('closed');
+      await delay(2000);
+    }
+    if (stopping) return;
+    if (!info.verified) await new Promise(resolve => {
+      const timer = setTimeout(resolve, 120000);
+      wake = () => { clearTimeout(timer); resolve(); };
+    });
+    if (!info.verified) return stop('unconfirmed');
+
+    // A espera por eventos pode durar dias. Verifique o vínculo sem abrir outra conexão SSH.
+    let checking = false;
+    setInterval(async () => {
+      if (checking || info.phase !== 'waiting') return;
+      checking = true;
+      try { if ((await call('status')) === 'closed') stop('closed'); }
+      catch { stop('adapter-error'); }
+      finally { checking = false; }
+    }, 60000);
+
+    let since;
+    while (!stopping) {
+      info.phase = options.awaiting ? 'delivered' : 'waiting';
+      reason = 'channel-error';
+      const events = !options.awaiting && config.strategy === 'events';
+      const pending = await query(events ? 'wait' : 'inbox');
+      if (stopping) break;
+      if (!pending.unread) {
+        if (!options.awaiting) await delay(60000);
+        options.awaiting = null;
+        continue;
+      }
+      info.phase = pending.awaiting ? 'delivered' : 'deferred';
+      if (!(await idle())) return;
+      // Reconferir após a espera evita avisos sobre itens já processados ou removidos.
+      reason = 'channel-error';
+      const current = await query('inbox');
+      if (!current.unread) { options.awaiting = null; continue; }
+      if (current.awaiting) {
+        if (Date.now() - since > 300000) return stop('unprocessed');
+        await delay(3000);
+        continue;
+      }
+      reason = 'adapter-error';
+      const state = await call('notify');
+      if (state === 'closed') return stop('closed');
+      if (state === 'busy') { await delay(2000); continue; }
+      options.awaiting = current.first;
+      info.phase = 'delivered';
+      since = Date.now();
+      await delay(1000);
+    }
+  } catch {
+    if (!started && process.connected) process.send({ error: 'Não foi possível consultar o adaptador privado. Confira se a conversa está aberta e o adaptador responde a status.' });
+    stop(reason);
+  }
+}
+
 async function main() {
   const config = {};
-  for (const name of ['id', 'dir', 'port', 'timeout', 'limit', 'tool', 'model', 'provider', 'name', 'human',
+  for (const name of ['id', 'dir', 'port', 'timeout', 'limit', 'tool', 'model', 'provider', 'name', 'human', 'adapter',
     'message', 'work', 'type', 'subject', 'mention', 'reply']) {
     config[name] = { type: 'string', multiple: ['mention', 'reply'].includes(name) };
   }
-  for (const name of ['json', 'write', 'readonly', 'stdin', 'all', 'record']) config[name] = { type: 'boolean' };
+  for (const name of ['json', 'write', 'readonly', 'stdin', 'all', 'record', 'poll']) config[name] = { type: 'boolean' };
   config.help = { type: 'boolean', short: 'h' };
   const parsed = parseArgs({ options: config, allowPositionals: true });
   options = parsed.values;
   if (options.help) return console.log(help);
   const args = parsed.positionals;
   const action = commands.includes(args[0]) ? args.shift() : 'serve';
+  check(action === 'monitor' || (options.adapter === undefined && !options.poll), '--adapter e --poll exigem monitor start.');
+  if (action === 'monitor') return output(await monitorCommand(args));
   check(!options.record || (['send', 'reply'].includes(action) && !options.human),
     '--record é exclusivo de mensagens de IA.');
   const positional = action === 'serve' ? args.shift() : undefined;
@@ -1034,8 +1281,7 @@ function webServer() {
 }
 
 // O socket local reserva a pasta antes da escolha da porta. A web não expõe uma rota de parada.
-function controlPath() {
-  const name = 'ai-chat-' + channelKey();
+function controlPath(name = 'ai-chat-' + channelKey()) {
   if (process.platform === 'win32') return '\\\\.\\pipe\\' + name;
   if (process.platform === 'linux') return '\0' + name;
   return path.join(os.tmpdir(), name + '.sock');
@@ -1062,9 +1308,9 @@ function replaceFile(file, text) {
   finally { fs.rmSync(temp, { force: true }); }
 }
 
-function requestControl(command) {
+function requestControl(command, address = controlPath()) {
   return new Promise((resolve, reject) => {
-    const socket = net.createConnection(controlPath());
+    const socket = net.createConnection(address);
     let result = '';
     socket.setTimeout(2000, () => socket.destroy(new Error('O controle do AI.Chat não respondeu.')));
     socket.on('connect', () => socket.write(command + '\n'));
@@ -1124,7 +1370,14 @@ function reportWeb(info, reused) {
 // apenas a partida, inclusive a verificação da instância que já existe.
 async function serve(port, automatic) {
   if (process.platform !== 'win32') return startWeb(port, automatic);
-  const gate = path.join(directory(), '.ai-chat-starting');
+  return withStartLock(path.join(directory(), '.ai-chat-starting'), async () => {
+    const existing = await webControl();
+    if (existing) return reportWeb(existing, true);
+    await startWeb(port, automatic);
+  });
+}
+
+async function withStartLock(gate, start) {
   for (let i = 0; ; i++) {
     try {
       fs.mkdirSync(gate);
@@ -1142,11 +1395,7 @@ async function serve(port, automatic) {
       await delay(50);
     }
   }
-  try {
-    const existing = await webControl();
-    if (existing) return reportWeb(existing, true);
-    await startWeb(port, automatic);
-  } finally { fs.rmdirSync(gate); }
+  try { return await start(); } finally { fs.rmdirSync(gate); }
 }
 
 async function startWeb(port, automatic) {
@@ -2469,7 +2718,10 @@ function client(batch, instance) {
 
 module.exports = { sshDestination, executeOnHost };
 
-if (require.main === module) main().catch(error => {
+if (require.main === module && process.argv[2] === 'monitor-worker') {
+  if (process.send) process.once('message', monitorWorker);
+  else { console.error('Use monitor start.'); process.exitCode = 1; }
+} else if (require.main === module) main().catch(error => {
   console.error(options?.json ? JSON.stringify({ error: error.message }) : 'AI.Chat — ' + error.message);
   process.exitCode = 1;
 });

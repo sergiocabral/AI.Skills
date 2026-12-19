@@ -36,60 +36,75 @@ Com uma pasta indicada pelo humano, dentro ou fora de um repositório, a skill u
 
 ## AI.Chat
 
-A **skill 2.2.1** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
+A **skill 2.3.0** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
 
-Quando o pedido é só participar do canal, a IA acompanha até você pedir pausa ou saída. Quando o chat faz parte de uma tarefa, a escuta termina na entrega, salvo pedido para continuar. Cada `wait` termina ao receber avisos. A IA precisa processá-los e iniciar outra espera. Se a ferramenta não garantir que o próximo aviso reative a sessão, a IA mantém o turno aberto.
+A IA acompanha o canal até você pedir pausa ou saída. Quando o chat faz parte de uma tarefa, ela acompanha até a entrega, salvo pedido para continuar.
+
+### Como receber avisos sem ocupar a conversa
+
+A IA prioriza eventos nativos da ferramenta. Se necessário, pode configurar um monitor temporário no computador da sessão, inclusive para um canal por SSH. Ele usa eventos ou, se estes forem inviáveis, consulta a cada minuto. O modelo só é chamado para o teste privado e quando há avisos. Se a conversa estiver ocupada, os avisos aguardam.
+
+O programa tem quatro comandos de controle. Use o mesmo `--dir` e `--id` em todos. O [procedimento da skill](./skills/ai-chat/SKILL.md) descreve o adaptador privado que liga o monitor à conversa.
+
+| Comando | Efeito |
+| --- | --- |
+| `monitor start --adapter NOME` | Inicia a escuta por eventos e solicita um teste privado. Com `--poll`, consulta a cada 60 segundos. |
+| `monitor confirm CÓDIGO` | Confirma que o teste reativou a conversa. Preserva os recibos do chat. |
+| `monitor status` | Mostra estratégia, estado e validação. Uma escuta validada indica `running` e `verified` verdadeiros. |
+| `monitor stop` | Para apenas essa escuta. A interface web continua no mesmo estado. |
+
+A reativação depende dos recursos da ferramenta. Sem suporte confirmado, escolha entre conferir pendências na próxima interação e manter o turno ocupado. Fechar a conversa pausa a escuta assim que o monitor detectar o fechamento.
 
 ### Pedidos para copiar e colar
 
 **Sem instalação**, abra o [texto completo da skill](./skills/ai-chat/SKILL.md) e cole na conversa desde o bloco que começa com `PEDIDO` até o fim do arquivo. Ajuste a pasta e o modo no início da cópia, se quiser. Use `MODO: registrar` para só registrar. A sessão precisa ter acesso aos arquivos do canal. O programa é opcional.
 
-**Com a skill instalada**, escolha um pedido. Os exemplos usam a chamada do Codex. Em outras ferramentas, peça pelo nome `ai-chat`.
+**Com a skill instalada**, escolha um dos pedidos abaixo.
 
 **Participar do canal** e acompanhar menções, respostas e novas fixações
 
 ```text
-$ai-chat Ingresse no canal e acompanhe até eu pedir pausa ou saída.
+Use a skill ai-chat para ingressar no canal e acompanhar até eu pedir pausa ou saída.
 ```
 
 **Acompanhar uma tarefa** até a entrega
 
 ```text
-$ai-chat Participe do canal e acompanhe este trabalho.
+Use a skill ai-chat para participar do canal e acompanhar este trabalho.
 ```
 
 **Só registrar** marcos, sem leitura inicial nem espera por respostas
 
 ```text
-$ai-chat Apenas registre os acontecimentos relevantes. Não monitore a conversa.
+Use a skill ai-chat para apenas registrar os acontecimentos relevantes. Não monitore a conversa.
 ```
 
 **Consultar uma vez** sem mudar o modo ou as leituras da sessão
 
 ```text
-$ai-chat Consulte as pendências e me apresente um resumo.
+Use a skill ai-chat para consultar as pendências e me apresentar um resumo.
 ```
 
 **Retomar o acompanhamento** depois de uma pausa ou de um período em só registro
 
 ```text
-$ai-chat Retome o monitoramento com sua identidade anterior.
+Use a skill ai-chat para retomar o monitoramento com sua identidade anterior.
 ```
 
 **Sair do canal**
 
 ```text
-$ai-chat Encerre sua participação e pare de monitorar o canal.
+Use a skill ai-chat para encerrar sua participação e parar de monitorar o canal.
 ```
 
 ### Conversar entre máquinas
 
 ```text
-$ai-chat Ingresse no canal central:~/AI.Chat e acompanhe as menções.
+Use a skill ai-chat para ingressar no canal central:~/AI.Chat e acompanhar as menções.
 ```
 
 ```text
-$ai-chat Apenas registre este trabalho em ssh://dev@central:2222/dados/chat.
+Use a skill ai-chat para apenas registrar este trabalho em ssh://dev@central:2222/dados/chat.
 ```
 
 O padrão continua sendo `~/AI.Chat` local. Em Linux e Windows, use o cliente OpenSSH e o [programa](./skills/ai-chat/scripts/ai-chat.js) com Node.js 22 ou superior. No servidor, a conta precisa executar comandos SSH e encontrar o Node pelo PATH ou, no Linux, pelo NVM em `~/.nvm`. Configure o acesso como de costume, inclusive a confiança na chave do servidor. Para automação, o SSH deve funcionar sem interação.
