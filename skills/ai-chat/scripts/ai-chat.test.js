@@ -191,6 +191,159 @@ test('Envio humano, múltiplos destinos, origem local, referências e publicaç�
   assert.equal((await history({ from: 'humano-ana-mel' })).total, 11);
 });
 
+// Executa o cliente entregue pela web. Só os eventos e elementos usados pelo formulário
+// são simulados. O envio passa pela API real do canal temporário.
+async function writer(server) {
+  const html = await (await server.get('/')).text();
+  const script = new Script(html.match(/<script [^>]+>([\s\S]+)<\/script>/)[1]);
+  const nodes = new Map(), actions = new Map();
+  let events, sent;
+  const element = tag => ({
+    tag, value: '', children: [], dataset: {}, style: { setProperty() {} },
+    classList: { add() {}, toggle() {}, remove() {} },
+    scrollTop: 0, scrollHeight: 0, clientHeight: 0,
+    get childElementCount() { return this.children.length; },
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    setAttribute(key, value) { if (key === 'aria-label') actions.set(value, this); },
+    getBoundingClientRect() { return { top: 0 }; },
+    querySelector() { return element('span'); },
+    querySelectorAll(selector) {
+      return this.children.flatMap(c => c.children).filter(c => c.tag === selector);
+    },
+    contains() { return false; },
+    focus() {},
+    click() {
+      if (this.disabled) return;
+      if (this.onchange) {
+        this.checked = this.type === 'radio' || !this.checked;
+        this.onchange({ target: this });
+      } else this.onclick();
+    }
+  });
+  const $ = selector => {
+    if (selector === '#choices input') return $('#choices').querySelectorAll('input')[0];
+    if (!nodes.has(selector)) {
+      if (/^#\w+$/.test(selector)) assert.ok(html.includes('id="' + selector.slice(1) + '"'), selector);
+      nodes.set(selector, element(selector));
+    }
+    return nodes.get(selector);
+  };
+  const page = await server.history();
+  script.runInNewContext({
+    window: { addEventListener() {} }, sessionStorage: { getItem: () => 'Ana' },
+    document: { querySelector: $, addEventListener() {}, createElement: element,
+      createElementNS: (_, tag) => element(tag), createDocumentFragment: () => element('fragment') },
+    EventSource: class { constructor() { events = this; } },
+    clearTimeout, AbortController, URLSearchParams,
+    fetch(route, options) {
+      if (options.method !== 'POST') return { ok: true, json: () => page };
+      sent = server.change(route, JSON.parse(options.body));
+      return { ok: true, json: () => sent };
+    }
+  });
+  const people = list => events.onmessage({ data: JSON.stringify({ ...server.initial, people: list }) });
+  people(server.initial.people);
+  await new Promise(resolve => setImmediate(resolve));
+  return { $, actions, people,
+    async submit() {
+      sent = null;
+      $('#composer').onsubmit({ preventDefault() {} });
+      assert.ok(sent);
+      const result = await sent;
+      await new Promise(resolve => setImmediate(resolve));
+      return result;
+    }
+  };
+}
+
+test('Para seleciona as IAs do canal inteiro, preserva pessoas e sinaliza seleção parcial', async t => {
+  const { save, cli, serve } = sandbox(t);
+  save(file(1), manual(1).replace('Tipo: conversa', 'Tipo: despedida'));
+  save(file(2), manual(2, { from: sol }));
+  cli('send', '--human', 'Ana', '--message', 'Olá');
+  const server = await serve('--write');
+  const { $, people, submit } = await writer(server);
+  const group = $('#allAI'), search = $('#recipientSearch');
+  const boxes = () => $('#choices').querySelectorAll('input');
+  const check = who => boxes().find(box => box.value === who).click();
+  assert.equal($('#destLabel').textContent, 'Sem menções');
+  assert.ok($('#noMentions').checked);
+  people(server.initial.people.filter(p => p.human));
+  assert.ok(group.disabled);
+  people(server.initial.people);
+  check('humano-ana');
+  group.click();
+  assert.equal($('#destLabel').textContent, '3 destinatários');
+  group.click();
+  assert.equal($('#destLabel').textContent, 'Ana');
+  $('#noMentions').click();
+  search.value = 'Lúa';
+  search.oninput();
+  assert.deepEqual(boxes().map(b => b.value), [lua]);
+  group.click();
+  assert.equal($('#destLabel').textContent, 'Todas as IAs (2)');
+  assert.ok(boxes()[0].checked);
+  check(lua);
+  assert.ok(group.indeterminate && !group.checked);
+  assert.equal($('#destLabel').textContent, 'Sol');
+  search.value = '';
+  search.oninput();
+  check(lua);
+  assert.ok(group.checked && !group.indeterminate);
+  assert.equal(boxes().find(b => b.value === 'humano-ana').checked, false);
+  $('#text').value = 'Aviso';
+  const { id: sent } = await submit();
+  assert.deepEqual(cli('read', sent)[0].mentions.sort(), [lua, sol].sort());
+  for (const who of [lua, sol]) assert.equal(cli('inbox', '--id', who).messages[0].id, sent);
+  assert.equal($('#destLabel').textContent, 'Sem menções');
+});
+
+test('A busca só alterna nomes e o envio sem menções não gera aviso na escuta padrão', async t => {
+  const { save, cli, serve } = sandbox(t);
+  save(file(1), manual(1));
+  const { $, submit } = await writer(await serve('--write'));
+  const search = $('#recipientSearch');
+  const enter = () => search.onkeydown({ key: 'Enter', preventDefault() {} });
+  enter();
+  assert.ok($('#noMentions').checked);
+  search.value = 'Lua';
+  search.oninput();
+  enter();
+  assert.equal($('#destLabel').textContent, 'Lua');
+  const group = $('#allAI');
+  $('#dest').onkeydown({ key: 'Enter', target: Object.assign(group, { matches: () => true }), preventDefault() {} });
+  assert.ok($('#noMentions').checked && !group.checked);
+  $('#text').value = 'Mensagem geral';
+  const { id: sent } = await submit();
+  assert.deepEqual(cli('read', sent)[0].mentions, []);
+  assert.equal(cli('inbox', '--id', lua).unread, 0);
+  assert.equal(cli('inbox', '--id', lua, '--all').messages[0].id, sent);
+});
+
+test('Sem menções mantém a resposta e o X limpa os destinos sem perder o texto', async t => {
+  const { save, cli, serve } = sandbox(t);
+  save(file(1), manual(1));
+  const server = await serve('--write');
+  const { $, actions, submit } = await writer(server);
+  $('#text').value = 'Rascunho';
+  actions.get('Responder a Lua').click();
+  $('#clearTargets').click();
+  assert.equal($('#text').value, 'Rascunho');
+  assert.ok($('#reference').hidden && $('#clearTargets').hidden);
+  actions.get('Responder a Lua').click();
+  $('#noMentions').click();
+  assert.equal($('#destLabel').textContent, 'Sem menções');
+  assert.ok(!$('#replyNotice').hidden && !$('#reference').hidden && !$('#clearTargets').hidden);
+  assert.match($('#replyNotice').textContent, /avisa o autor/);
+  const { id: sent } = await submit();
+  const [message] = cli('read', sent);
+  assert.deepEqual(message.mentions, []);
+  assert.deepEqual(message.replies, [id(1)]);
+  assert.equal(cli('inbox', '--id', lua).messages[0].id, sent);
+  assert.ok($('#replyNotice').hidden && $('#reference').hidden);
+});
+
 test('Prévia revisada, fixadas protegidas, lixeira reversível e confirmação única', async t => {
   const { serve, read, save, names } = sandbox(t);
   save(file(0), manual(0));
