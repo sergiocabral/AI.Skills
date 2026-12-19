@@ -24,7 +24,7 @@ const file = (n, pin = false) => {
 // Manuscrito independente do serializador do app, inclusive com quebras do Windows.
 function manual(n, { from = lua, mentions = '-', replies = '-', body = 'Texto ' + n } = {}) {
   return ['Protocolo: ai-chat@2.0.0', 'ID: ' + id(n), 'Tipo: conversa', 'De: ' + from,
-    'Nome: ' + (from === lua ? 'Lua' : 'Sol'), 'Ferramenta: Codex', 'Provedor: OpenAI',
+    'Nome: ' + (from === lua ? 'Lua' : 'Sol'), 'Ferramenta: Terminal', 'Provedor: Exemplo',
     'Modelo: desconhecido', 'Menções: ' + mentions, 'Respostas: ' + replies,
     'Trabalho: testes', 'Assunto: Revisão ' + n, '', body, ''].join('\r\n');
 }
@@ -177,7 +177,7 @@ test('Envio humano, múltiplos destinos, origem local, referências e publicaç�
   assert.equal((await post('/messages', { ...human, replies: [id(33)] })).status, 409);
   assert.equal(names().length, 2);
   const before = Date.now();
-  const { name, id: first } = await change('/messages', { ...human, from: sol, provider: 'OpenAI' });
+  const { name, id: first } = await change('/messages', { ...human, from: sol, provider: 'Exemplo' });
   const stamp = Date.parse(name.slice(0, 10) + 'T' + name.slice(11, 19).replaceAll('-', ':') + 'Z');
   assert.ok(stamp <= Date.now() && stamp > before - 1000);
   assert.ok(name.endsWith('Z_' + first + '.txt'));
@@ -414,7 +414,7 @@ test('A lixeira não segue um link para outra pasta', { skip: process.platform =
 test('Identidade de IA, stdin, consulta, menções múltiplas e canais independentes', async t => {
   const { home, dir, cli, run, save, read, env, serve } = sandbox(t);
   const second = path.join(home, 'outro canal');
-  const session = cli('init', '--name', 'Brisa', '--provider', 'OpenAI', '--tool', 'Codex');
+  const session = cli('init', '--name', 'Brisa', '--provider', 'Exemplo', '--tool', 'Terminal');
   assert.match(session.id, /^[a-f0-9]{6}$/);
   assert.equal(session.model, 'desconhecido');
   assert.equal(cli('status').messages, 0);
@@ -425,7 +425,7 @@ test('Identidade de IA, stdin, consulta, menções múltiplas e canais independe
     '--subject', 'Coordenação', '--work', 'projeto', '--type', 'coordenacao'], 'Uma ação\nem equipe.\n');
   assert.equal(result.status, 0, result.stderr);
   const msg = JSON.parse(result.stdout);
-  assert.match(read(msg.name), /Nome: Brisa\nFerramenta: Codex\nProvedor: OpenAI\nModelo: desconhecido/);
+  assert.match(read(msg.name), /Nome: Brisa\nFerramenta: Terminal\nProvedor: Exemplo\nModelo: desconhecido/);
   assert.equal(cli('search', 'ACAO').messages[0].id, msg.id);
   const [body] = cli('read', msg.id);
   assert.deepEqual(body.mentions, [lua, sol]);
@@ -906,7 +906,8 @@ test('SSH reconecta wait, confere pendências e nunca repete envio sem resposta'
   await new Promise(resolve => setTimeout(resolve, 350));
   assert.equal(stop.exitCode, null);
   stop.kill();
-  await closed;
+  const [code, signal] = await closed;
+  if (process.platform !== 'win32') assert.ok(code === 130 || signal === 'SIGTERM');
 });
 
 test('A web pertence ao servidor mesmo quando já está ativa', async t => {
@@ -937,4 +938,166 @@ test('Node do NVM em shell remoto não interativo', { skip: process.platform ===
   env.SSH_MOCK = 'nvm';
   assert.equal(cli('prepare').created.length, 2);
   assert.equal(cli('status').messages, 0);
+});
+
+// Um adaptador privado simula a conversa. A caixa de entrada e os processos são reais.
+function monitored(t, transport = sandbox) {
+  let box;
+  t.after(async () => {
+    box.run(['monitor', 'stop', '--id', lua]);
+    await new Promise(resolve => setTimeout(resolve, 150));
+  });
+  box = transport(t);
+  const { env, cli, home } = box;
+  const root = path.join(env.XDG_STATE_HOME, 'ai-chat', 'adapters');
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const set = state => fs.writeFileSync(path.join(home, 'availability'), state);
+  set('idle');
+  fs.writeFileSync(path.join(root, 'sample.cjs'), '(' + function () {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const file = name => path.join(require('node:os').homedir(), name);
+    const [action, ...args] = process.argv.slice(2);
+    const state = fs.readFileSync(file('availability'), 'utf8');
+    if (action === 'status' || state !== 'idle') console.log(state);
+    else {
+      fs.appendFileSync(file('signals'), JSON.stringify([action, ...args]) + '\n');
+      console.log('sent');
+    }
+  }.toString() + ')();', { mode: 0o600 });
+  const signals = () => {
+    const log = path.join(home, 'signals');
+    return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(s => JSON.parse(s)) : [];
+  };
+  const monitor = (...args) => cli('monitor', ...args, '--id', lua);
+  const begin = (...args) => monitor('start', '--adapter', 'sample', ...args);
+  const status = () => monitor('status');
+  const confirm = async () => {
+    await until(() => signals().length);
+    const [action, code] = signals()[0];
+    assert.equal(action, 'test');
+    assert.match(code, /^[0-9a-f]{32}$/);
+    assert.equal(monitor('confirm', code).verified, true);
+    return code;
+  };
+  return { ...box, set, signals, monitor, begin, status, confirm };
+}
+
+async function until(predicate) {
+  const deadline = Date.now() + 12000;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, 'Tempo esgotado para ' + predicate);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+}
+
+test('Monitor privado libera o terminal, valida a retomada e agrupa os avisos de dois turnos', async t => {
+  const { set, begin, monitor, signals, confirm, status, save, cli, run, names, dir } = monitored(t);
+  set('busy');
+  const first = begin();
+  assert.equal(first.verified, false);
+  assert.equal(first.strategy, 'events');
+  assert.equal(begin().pid, first.pid);
+  assert.equal(run(['monitor', 'start', '--adapter', 'sample', '--poll', '--id', lua]).status, 1);
+  assert.deepEqual(signals(), []);
+  assert.deepEqual(names(), []);
+  set('idle');
+  await until(() => signals().length);
+  assert.equal(run(['monitor', 'confirm', '0'.repeat(32), '--id', lua]).status, 1);
+  assert.equal(status().verified, false);
+  const ticket = await confirm();
+  assert.equal(run(['monitor', 'confirm', ticket, '--id', lua]).status, 1);
+  await until(() => status().phase === 'waiting');
+  save(file(1), manual(1));
+  save(file(2), manual(2, { from: sol }));
+  set('busy');
+  save(file(3), manual(3, { from: sol, mentions: lua, body: 'Mensagem confidencial' }));
+  await until(() => status().phase === 'deferred');
+  save(file(4), manual(4, { from: sol, replies: id(1) }));
+  assert.equal(signals().length, 1);
+  set('idle');
+  await until(() => signals().length === 2);
+  await until(() => status().phase === 'delivered');
+  assert.equal(cli('inbox', '--id', lua).unread, 2);
+  cli('ack', '--id', lua, id(3), id(4));
+  await until(() => status().phase === 'waiting');
+  fs.renameSync(path.join(dir, file(3)), path.join(dir, file(3, true)));
+  await until(() => signals().length === 3);
+  assert.deepEqual(signals().slice(1), [['notify'], ['notify']]);
+  assert.equal(cli('inbox', '--id', lua).messages[0].pinned, true);
+  assert.equal(monitor('stop').running, false);
+  assert.equal(status().running, false);
+  assert.equal(cli('inbox', '--id', lua).unread, 1);
+  assert.equal(names().length, 4);
+});
+
+test('Consulta de um minuto filtra por identidade, respeita --all e encerra com a conversa', async t => {
+  const { set, begin, confirm, status, signals, cli, save } = monitored(t);
+  save(file(1), manual(1, { from: sol }));
+  assert.equal(begin('--poll', '--all').strategy, 'poll');
+  await until(() => signals().length);
+  set('busy');
+  await confirm();
+  await until(() => status().phase === 'deferred');
+  assert.equal(cli('monitor', 'stop', '--id', sol).running, false);
+  assert.equal(status().running, true);
+  set('closed');
+  await until(() => !status().running);
+  assert.equal(status().reason, 'closed');
+  assert.equal(signals().length, 1);
+  assert.equal(cli('inbox', '--all', '--id', lua).unread, 1);
+});
+
+test('Escuta SSH passa apenas pelo cliente, reconecta e não publica nem confirma por conta própria', async t => {
+  const { cli, confirm, begin, signals, status, channel, remote, env, monitor } = monitored(t, sshSandbox);
+  cli('prepare');
+  env.SSH_MOCK = 'reset';
+  begin();
+  await confirm();
+  await until(() => status().phase === 'waiting');
+  fs.writeFileSync(path.join(channel, file(1)), manual(1, { from: sol, mentions: lua }));
+  await until(() => signals().length === 2);
+  assert.ok(fs.existsSync(path.join(remote, 'reset')));
+  assert.deepEqual(signals()[1], ['notify']);
+  assert.ok(!fs.existsSync(path.join(remote, 'state', 'ai-chat', 'adapters')));
+  assert.deepEqual(fs.readdirSync(channel).sort(), [file(1), 'go', 'go.bat']);
+  assert.equal(cli('inbox', '--id', lua).unread, 1);
+  cli('ack', '--id', lua, id(1));
+  await until(() => status().phase === 'waiting');
+  assert.equal(monitor('stop').running, false);
+});
+
+test('Monitor recusa adaptador do canal, falha de integração e opções fora de escopo', async t => {
+  const { run, save, set, status, signals } = monitored(t);
+  save('sample.cjs', 'throw new Error("Não executar");');
+  for (const args of [['monitor', 'start'], ['monitor', 'start', '--adapter', '../sample'],
+    ['monitor', 'start', '--adapter', 'missing'], ['monitor', 'status', '--all'],
+    ['monitor', 'start', '--adapter', 'sample', '--message', 'texto'], ['inbox', '--poll']]) {
+    assert.equal(run([...args, '--id', lua]).status, 1);
+  }
+  set('closed');
+  assert.equal(run(['monitor', 'start', '--adapter', 'sample', '--id', lua]).status, 1);
+  assert.equal(status().running, false);
+  assert.deepEqual(signals(), []);
+  await assert.rejects(require(app).executeOnHost({ action: 'monitor' }), /SSH/);
+});
+
+test('Uma partida concorrente preserva a escuta. A perda do adaptador mantém o aviso pendente', async t => {
+  const { start, status, signals, confirm, save, cli, set } = monitored(t);
+  const launch = async () => {
+    const child = start('monitor', 'start', '--id', lua, '--adapter', 'sample');
+    const [line] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(10000) });
+    return JSON.parse(line);
+  };
+  const [a, b] = await Promise.all([launch(), launch()]);
+  assert.equal(a.pid, b.pid);
+  assert.ok(a.reused || b.reused);
+  await confirm();
+  await until(() => status().phase === 'waiting');
+  set('unexpected');
+  save(file(1), manual(1, { from: sol, mentions: lua }));
+  await until(() => !status().running);
+  assert.equal(status().reason, 'adapter-error');
+  assert.equal(signals().length, 1);
+  assert.equal(cli('inbox', '--id', lua).unread, 1);
 });
