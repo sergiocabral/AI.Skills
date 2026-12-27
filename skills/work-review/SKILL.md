@@ -1,6 +1,6 @@
 ---
 name: work-review
-description: Conduz uma revisão dialogada entre duas sessões de IA, uma revisora e uma implementadora, que discutem achados, confirmam um plano de correção e verificam o resultado numa pasta compartilhada. Use quando a pessoa pedir que outra sessão revise um trabalho, ou para entrar numa revisão que já existe.
+description: Conduz uma revisão dialogada entre duas sessões de IA, uma revisora e uma implementadora, que discutem achados, confirmam um plano de correção e verificam o resultado numa pasta compartilhada. Use quando a pessoa pedir que esta sessão revise o trabalho de outra, que outra sessão revise o trabalho desta, ou para entrar numa revisão que já existe.
 license: MIT
 ---
 
@@ -17,7 +17,7 @@ ESPERA_MAXIMA_MINUTOS: 30
 FUSO_HORARIO: padrão
 IDIOMA_PREFERENCIAL: padrão
 PROTOCOLO: work-review
-VERSAO_PROTOCOLO: 1.1.0
+VERSAO_PROTOCOLO: 1.2.0
 ```
 
 # Revisão dialogada entre IAs
@@ -29,6 +29,7 @@ VERSAO_PROTOCOLO: 1.1.0
 - `PASTA_PROJETO` padrão: a raiz do repositório Git do diretório de trabalho. `PASTA_REVISAO` padrão: `docs/work-records/work-review/AAAA-MM-DD-HHMM-assunto/` nessa raiz, com a data e a hora da criação e um assunto curto. Fora de um repositório Git não há padrão: peça as duas pastas ao humano.
 - `FUSO_HORARIO` e `IDIOMA_PREFERENCIAL` padrão: os que o repositório informar para os documentos dele; se ele não informar, `America/Sao_Paulo` e português.
 - `PAPEL` aceita `revisora` ou `implementadora`, com uma sessão ativa por papel. A revisora inicia; a implementadora entra na mesma pasta pelo convite gerado.
+- Se o humano pedir a revisão à sessão que produziu o trabalho, sem indicar o papel, ela é a implementadora e não abre a pasta. Ela entrega ao humano o bloco de parâmetros preenchido com `TRABALHO`, a versão exata e `PAPEL: revisora`, para ele iniciar a sessão que vai revisar, e entra depois pelo convite.
 - Na entrada ou retomada, use o papel designado no pedido atual; o papel que aparece na cópia arquivada pertence à sessão de abertura. Configurações compartilhadas permanecem as registradas na revisão.
 - `MODO`: `revisar-e-corrigir` permite correções locais pela implementadora após consenso; `somente-revisar` produz achados e recomendações sem alterar o projeto.
 - `AUTORIZACOES_ADICIONAIS` lista operações e alvos autorizados, como commit e push. Preserve autorizações humanas já recebidas; consenso entre IAs não cria novas permissões.
@@ -43,7 +44,7 @@ VERSAO_PROTOCOLO: 1.1.0
 ```text
 PASTA_REVISAO/
   README.md                       # objetivo, participantes e índice
-  protocol/work-review-1.1.0.md    # versão adotada, preservada
+  protocol/work-review-1.2.0.md    # versão adotada, preservada
   messages/000000.md              # abertura e estado inicial
   messages/000001.md              # contribuição e estado resultante
   inbox/                          # entradas humanas e avisos de sessão
@@ -53,7 +54,7 @@ PASTA_REVISAO/
 
 - A revisora valida parâmetros e cria a pasta antes da análise extensa. Se já existir, confira sua identidade e estado; não sobrescreva nem inicie outro ciclo nela.
 - O README registra o pedido, parâmetros efetivos, escopo, participantes, localização do código e handoff relacionado ou `nenhum`. Use caminhos absolutos para locais externos e links relativos para artefatos internos.
-- Arquive o conteúdo operacional integral desta versão em `protocol/work-review-1.1.0.md`: este arquivo, do bloco de parâmetros até o fim, sem o cabeçalho de metadados, com só o bloco de parâmetros inicial preenchido pelos valores adotados. A versão arquivada rege a revisão, mesmo se a coletânea mudar.
+- Arquive o conteúdo operacional integral desta versão em `protocol/work-review-1.2.0.md`: este arquivo, do bloco de parâmetros até o fim, sem o cabeçalho de metadados, com só o bloco de parâmetros inicial preenchido pelos valores adotados. A versão arquivada rege a revisão, mesmo se a coletânea mudar.
 - Crie `messages/000000.md` com revisão `0`, fase `DISCUSSAO`, próximo `revisora`, turnos `0`, limite configurado, consenso `nenhum` e entradas aplicadas vazias.
 - Entregue imediatamente o caminho absoluto e o convite da implementadora; depois faça a análise e publique a primeira contribuição. A criação do convite não abre sessões automaticamente.
 - O README indexa os artefatos. A revisora atualiza os links das mensagens em seus turnos e no encerramento; o índice é navegacional, nunca a fonte do estado. Mensagens e resultado incluem retorno ao README.
@@ -70,20 +71,21 @@ PASTA_REVISAO/
 - A implementadora escreve nesta mesma pasta, pelo caminho absoluto do convite, mesmo quando trabalha em outro checkout; a cópia que o checkout dela tiver não é a revisão.
 - Liste e leia os arquivos da revisão pelo caminho exato. A busca do repositório pode estar configurada para pular os registros de trabalho.
 - Use nomes de arquivo e de pasta em minúsculas, com números e hífens, sem espaços nem acentos.
+- A pasta pode ser publicada com o repositório. Não registre segredos nem dados pessoais, e descreva máquinas, endereços e contas internos de forma genérica.
 - Commit e push da pasta seguem as autorizações recebidas e as regras do repositório; este protocolo não os faz por conta própria. Arquivos temporários de publicação não são versionados.
 
 ## Mensagens e escrita
 
 - Publique cada evento em um novo arquivo UTF-8: `messages/000001.md`, `000002.md` etc. A numeração é a revisão do diálogo, com pelo menos seis dígitos; não há um arquivo de estado separado.
 - O estado vigente está na última mensagem da cadeia contínua iniciada em `000000.md`. Cada mensagem contém o nome e SHA-256 da anterior; a abertura usa `nenhuma`. Não pule lacunas nem recue silenciosamente para um estado antigo se a cadeia estiver inválida.
-- Antes de agir, leia a última mensagem, os novos eventos e a caixa de entrada. Somente `PROXIMO` publica a próxima mensagem; em `DECISAO_HUMANA`, apenas a revisora pode aplicar uma instrução humana e registrar a transição.
+- Antes de agir, leia a última mensagem, os novos eventos e a caixa de entrada. Somente `PROXIMO` publica a próxima mensagem; em `DECISAO_HUMANA`, apenas a revisora pode aplicar uma instrução humana e registrar a transição. A única exceção é o cancelamento humano com a implementadora ausente, descrito em Fases e transições.
 - Prepare o arquivo completo sob nome temporário fora do padrão. Reconfira estado e autoria do turno; publique por operação atômica que falhe se o destino existir. Não substitua um arquivo publicado.
 - Se outro evento já ocupar o número, descarte apenas seu temporário, releia a cadeia e reavalie a ação. Uma conferência de existência seguida de sobrescrita não garante exclusividade; sem publicação segura, pare e informe a limitação.
 - Após publicar, releia e confira autor, revisão, vínculo anterior e estado. Correções são novas mensagens; arquivos finais não são editados nem formatados durante a revisão.
 - Uma publicação repetida após interrupção exige conferir se o evento já existe; não repita uma correção no código ou outra ação com efeito externo só porque sua confirmação se perdeu.
 
 ```text
-PROTOCOLO: work-review@1.1.0
+PROTOCOLO: work-review@1.2.0
 REVISAO: <número do arquivo>
 ANTERIOR: <arquivo anterior ou nenhuma na abertura>
 SHA256_ANTERIOR: <hash ou nenhum na abertura>
@@ -134,7 +136,7 @@ ALVO_VERIFICADO: <identificação exata do conteúdo, ou ainda não na abertura>
 
 - Retornar à discussão com o limite esgotado leva a `DECISAO_HUMANA`. Só instrução humana aumenta o limite, por quantidade explícita; a contagem já realizada é preservada.
 - Falta de recurso ou autorização em qualquer fase pode levar a `DECISAO_HUMANA`; registre também a fase e o papel a retomar. A revisora aplica a decisão e restaura essa fase, quando não houver mudança no plano.
-- Cancelamento humano leva, pelo dono da vez ou pela revisora em `DECISAO_HUMANA`, a `REGISTRO_FINAL` com próximo `revisora` e motivo de interrupção. Ela encerra com pendências registradas, sem declaração de aprovação. Corrupção confirmada leva a `ABORTADA`, pelo procedimento de falhas.
+- Cancelamento humano leva, pelo dono da vez ou pela revisora em `DECISAO_HUMANA`, a `REGISTRO_FINAL` com próximo `revisora` e motivo de interrupção. Se a vez for da implementadora e o humano informar que ela não vai continuar, a revisora registra o cancelamento fora da vez, numa mensagem de `controle` que cita a instrução. A revisora encerra com pendências registradas, sem declaração de aprovação. Corrupção confirmada leva a `ABORTADA`, pelo procedimento de falhas.
 
 ## Corrigir, verificar e concluir
 
@@ -161,11 +163,11 @@ ALVO_VERIFICADO: <identificação exata do conteúdo, ou ainda não na abertura>
 
 ## Espera e falhas
 
-- Com trabalho ativo, aguarde alterações por eventos do filesystem quando disponível; como alternativa, consulte no intervalo configurado, lendo metadados primeiro e conteúdo novo depois.
+- Com trabalho ativo e a vez no outro papel, aguarde sem ocupar a conversa. Deixe a espera com uma tarefa em segundo plano que reative esta sessão quando surgir um arquivo novo: por eventos do filesystem quando disponível ou, como alternativa, por consulta no intervalo configurado, lendo metadados primeiro e conteúdo novo depois. A consulta roda num processo e não invoca o modelo a cada ciclo.
 - Se a vez for sua, aja; se for do outro papel, aguarde sem mensagens artificiais de presença. Um arquivo novo reinicia a contagem de espera sem progresso.
 - Ao atingir a espera máxima, registre um aviso na inbox, informe o bloqueio uma vez e encerre a espera local. Não pule o outro papel nem transfira sua vez automaticamente.
 - Em `DECISAO_HUMANA`, entregue a decisão necessária e encerre a espera, salvo pedido expresso para continuar disponível. Em `ENCERRADA` ou `ABORTADA`, pare; não mantenha acompanhamento sem objetivo.
-- Sem suporte a espera contínua, informe a limitação e o ponto de retomada. Não declare monitoramento em segundo plano sem um mecanismo ativo.
+- Sem um mecanismo que reative a sessão, informe a limitação e o ponto de retomada e encerre o turno; o humano avisa quando houver novidade. Só mantenha o turno aberto em espera com consentimento dele. Não declare monitoramento em segundo plano sem um mecanismo ativo.
 - Arquivo temporário não é evento; colisão de publicação exige releitura. Lacuna, hash divergente, autoria fora da vez ou transição inválida confirmada exigem suspensão, sem “consertar” mensagens antigas.
 - Preserve os arquivos e registre um diagnóstico único por incidente em `failure-<sessao>-<id>.md`, com estado `ABORTADA`, cadeia observada e causa. Quem encontrar diagnóstico confirmado interrompe as escritas normais; revisão técnica e decisão humana definem a recuperação.
 - Recupere em nova pasta que referencie a anterior, preservando evidências e decisões ainda válidas. Diagnóstico e encerramento incluem retorno ao README; nunca apague o histórico para reiniciar.
@@ -176,9 +178,9 @@ ALVO_VERIFICADO: <identificação exata do conteúdo, ou ainda não na abertura>
 
 ```text
 PASTA_REVISAO: <caminho absoluto real>
-PASTA_PROJETO: <checkout da implementadora>
+PASTA_PROJETO: <checkout da implementadora, ou padrão se a revisora não o conhece>
 PAPEL: implementadora
-PROTOCOLO: work-review@1.1.0
+PROTOCOLO: work-review@1.2.0
 
 Leia o README.md dessa pasta e a cópia do protocolo indicada nele.
 Entre na revisão existente, confira o alvo e as autorizações e siga o estado
@@ -186,7 +188,7 @@ da última mensagem válida. Não crie outra pasta nem publique fora da sua vez.
 ```
 
 - Versão do protocolo e revisão do diálogo são distintas. `MAJOR.MINOR.PATCH` muda por quebra de contrato, extensão compatível ou correção editorial, respectivamente.
-- `work-review@1.1.0` acrescenta os valores padrão dos parâmetros e a pasta padrão dentro do repositório, sem mudar campos, fases ou mensagens. Uma pasta aberta na `1.0.0` continua regida pela cópia arquivada nela.
+- `work-review@1.1.0` acrescenta os valores padrão dos parâmetros e a pasta padrão dentro do repositório, sem mudar campos, fases ou mensagens. A `1.2.0` tira a espera do turno da conversa, deixa a revisora registrar um cancelamento humano quando a implementadora não continua e orienta a sessão autora que recebe o pedido, também sem mudar campos, fases ou mensagens. Uma pasta aberta numa versão anterior continua regida pela cópia arquivada nela.
 - Esta versão não equivale a protocolos homônimos de outros projetos. Pasta de versão desconhecida não é migrada automaticamente; use a cópia adotada ou uma nova pasta com decisão explícita de migração.
 - Se houver handoff, registre aqui sua referência e respeite seu escopo; o responsável registra o resultado da revisão no handoff. A revisão não concede merge nem conclui a entrega inteira.
 - O chat entre sessões pode avisar sobre eventos; o estado e as evidências desta revisão permanecem nesta pasta. Nenhum outro protocolo é ativado automaticamente.

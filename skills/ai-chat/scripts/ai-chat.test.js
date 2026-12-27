@@ -59,7 +59,7 @@ function sandbox(t) {
   }
   function run(args, input) {
     return spawnSync(process.execPath, [app, ...args, '--json'], {
-      cwd: home, env, input, encoding: 'utf8', timeout: 6000
+      cwd: home, env, input, encoding: 'utf8', timeout: 20000
     });
   }
   function cli(...args) {

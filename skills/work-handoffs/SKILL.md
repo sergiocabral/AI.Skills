@@ -15,7 +15,7 @@ AUTORIZACOES_ADICIONAIS: nenhuma
 FUSO_HORARIO: padrão
 IDIOMA_PREFERENCIAL: padrão
 PROTOCOLO: work-handoffs
-VERSAO_PROTOCOLO: 1.1.1
+VERSAO_PROTOCOLO: 1.2.0
 ```
 
 # Planejamento e execução por fatias
@@ -45,7 +45,7 @@ VERSAO_PROTOCOLO: 1.1.1
 - Todas as sessões usam essa mesma pasta, inclusive em checkouts diferentes. Se a execução exigir outra cópia, registre a transferência e o novo local canônico antes de continuar; cópias antigas viram histórico.
 - `README.md` é a visão holística **H00**, o índice da série e seu ponto de retomada. H00 orienta o trabalho e não é uma fatia executável.
 - Fatias usam `01-<assunto>.md`, `02-<assunto>.md` e assim por diante, com IDs `H01`, `H02`. Não renumere nem reutilize IDs; a ordem efetiva vem das dependências em H00.
-- Preserve uma cópia integral do conteúdo operacional da versão adotada em `protocol/work-handoffs-1.1.0.md`: este arquivo, do bloco de parâmetros até o fim, sem o cabeçalho de metadados. Preencha só o bloco de parâmetros inicial, com os valores adotados; mudanças de modo na retomada não alteram essa cópia histórica.
+- Preserve uma cópia integral do conteúdo operacional da versão adotada em `protocol/work-handoffs-1.2.0.md`: este arquivo, do bloco de parâmetros até o fim, sem o cabeçalho de metadados. Preencha só o bloco de parâmetros inicial, com os valores adotados; mudanças de modo na retomada não alteram essa cópia histórica.
 - A pasta deve permitir continuar sem a conversa original: objetivo, decisões, contratos, critérios, fontes, estado e próximo passo ficam nos arquivos. Não dependa de memória, caminhos temporários ou links privados inacessíveis ao executor.
 
 ```text
@@ -53,13 +53,13 @@ PASTA_DA_SERIE/
   README.md                         # H00: visão holística e índice
   01-primeiro-resultado.md           # H01: plano e registro da fatia
   02-segundo-resultado.md            # H02: plano e registro da fatia
-  protocol/work-handoffs-1.1.0.md     # cópia da versão adotada
+  protocol/work-handoffs-1.2.0.md     # cópia da versão adotada
   evidence/                         # opcional: evidências sanitizadas
 ```
 
-- Crie somente arquivos necessários. Em repositório versionado, vincule H00 ao índice apropriado e respeite a política de histórico do destino; cada fatia aponta de volta para H00.
+- Crie somente arquivos necessários. Cada fatia aponta de volta para H00. Os índices do repositório só são mantidos na pasta padrão, pelas regras da próxima seção; numa pasta indicada pelo humano, não mexa neles. Em qualquer caso, respeite a política de histórico do destino.
 - Handoffs são registros do trabalho. Normas, manuais e arquitetura vigentes continuam em seus documentos próprios; planejamento escrito não comprova implementação.
-- Não versione segredos, capturas sensíveis ou saídas volumosas. Registre localização e retenção das evidências externas necessárias à retomada.
+- Não versione segredos, dados pessoais, capturas sensíveis ou saídas volumosas. Numa pasta que pode ser publicada com o repositório, descreva máquinas, endereços e contas internos de forma genérica. Registre localização e retenção das evidências externas necessárias à retomada.
 
 ## Pasta padrão no repositório
 
@@ -99,8 +99,8 @@ PASTA_DA_SERIE/
 
 - Tipo: H00 — visão holística, não executável
 - Série: <identificador>
-- Protocolo: work-handoffs@1.1.1
-- Cópia do protocolo: <link relativo para ./protocol/work-handoffs-1.1.0.md>
+- Protocolo: work-handoffs@1.2.0
+- Cópia do protocolo: <link relativo para ./protocol/work-handoffs-1.2.0.md>
 - Revisão do plano: 1
 - Criado em: <data, hora e fuso>
 - Projeto e pasta canônica: <caminhos absolutos; na pasta padrão, relativos à raiz do repositório>
@@ -143,7 +143,7 @@ PASTA_DA_SERIE/
 
 - ID: <HNN>
 - Série e visão holística: <identificador e link para ./README.md>
-- Protocolo: work-handoffs@1.1.1
+- Protocolo: work-handoffs@1.2.0
 - Revisão de H00 adotada: <número>
 - Status: rascunho
 - Responsável: não atribuído
@@ -188,8 +188,8 @@ PASTA_DA_SERIE/
 
 - Antes de iniciar, leia a cópia do protocolo, H00, a fatia e as normas do projeto. Confira caminhos, revisão do plano, contratos, estado do código e dependências; plano antigo não prova estado atual.
 - Fixe no registro a lista autorizada e a entrega exigida. Avance pela ordem de H00; paralelismo requer distribuição explícita, dependências satisfeitas e isolamento dos recursos compartilhados.
-- Confirme o responsável antes de assumir uma fatia. O coordenador escreve H00; cada executor escreve apenas sua fatia. Transferências de responsabilidade são registradas; silêncio não libera posse.
-- Uma nova sessão assume após liberação confirmada ou redistribuição pelo humano. Compactação da mesma sessão preserva seu identificador; não cria outro executor nem outra pasta.
+- Confirme o responsável antes de assumir uma fatia. O coordenador mantém o contrato de H00: objetivo, decisões, invariantes, contratos, fatias e critérios. Cada executor escreve a própria fatia e, em H00, só acrescenta fatos confirmados: o estado da série e as entradas da jornada. Transferências de responsabilidade são registradas; silêncio não libera posse.
+- Uma nova sessão assume após liberação confirmada ou redistribuição pelo humano. Se o coordenador registrado não participa mais, a sessão que o humano encarregar de continuar assume a coordenação: registra a troca na jornada e atualiza `Coordenador do registro`. Compactação da mesma sessão preserva seu identificador; não cria outro executor nem outra pasta.
 - Prepare o ambiente pelo procedimento do projeto, preserve trabalho alheio, registre recursos e mude a fatia para `em execução` antes da primeira alteração de implementação.
 - Implemente, valide e atualize documentação dentro do escopo. Registre passos concluídos, decisões, falhas e próximos passos ao atingir um marco, mudar de direção, interromper ou transferir a execução.
 - A cada atualização do estado corrente, incremente `Revisão do registro`. Antes e depois de escrever, confira que a versão lida não mudou e que entradas anteriores foram preservadas; em conflito, releia e reconcilie, sem sobrescrever a outra sessão.
@@ -242,7 +242,7 @@ PASTA_DA_SERIE/
 ## Mensagem para outra sessão
 
 - Ao transferir o trabalho, gere o bloco abaixo preenchido com caminhos absolutos, IDs selecionados e autorizações efetivamente recebidas. O humano pode usá-lo para iniciar a outra sessão; gerá-lo não inicia agentes nem envia mensagens automaticamente.
-- A mensagem apenas aponta para os arquivos canônicos. Não copie o plano inteiro para o prompt nem declare permissões que o humano não concedeu.
+- A mensagem apenas aponta para os arquivos canônicos. Não copie o plano inteiro para o prompt nem declare permissões que o humano não concedeu. Diga nela se a coordenação de H00 continua com a sessão atual ou passa para quem recebe.
 
 ```text
 PASTA_PROJETO: <caminho real do projeto>
@@ -251,17 +251,18 @@ MODO: <executar ou retomar>
 FATIAS: <IDs autorizados nesta transferência>
 ENTREGA: <limite combinado>
 AUTORIZACOES_ADICIONAIS: <operações e alvos autorizados ou nenhuma>
-PROTOCOLO: work-handoffs@1.1.1
+PROTOCOLO: work-handoffs@1.2.0
 
 Leia o README.md da PASTA_DA_SERIE e a cópia do protocolo indicada nele.
 Confira o estado real e prossiga pelas fatias selecionadas, respeitando
 dependências, decisões e autorizações. Registre checkpoints e evidências nos
 arquivos e termine com o resultado comprovado ou os impedimentos concretos.
+<A coordenação de H00 continua com a sessão que planejou, ou passa para você.>
 ```
 
 ## Versão e convivência com outros protocolos
 
-- `work-handoffs@1.0.0` é a primeira versão deste protocolo agnóstico; `1.1.0` acrescenta os valores padrão dos parâmetros e a pasta padrão dentro do repositório, sem mudar campos, estados ou moldes. A versão `1.1.1` atualiza a referência ao chat. Não equivale às versões de outros protocolos de handoff. Use a cópia arquivada pela série, não uma versão mais recente escolhida silenciosamente.
+- `work-handoffs@1.0.0` é a primeira versão deste protocolo agnóstico; `1.1.0` acrescenta os valores padrão dos parâmetros e a pasta padrão dentro do repositório, sem mudar campos, estados ou moldes. A versão `1.1.1` atualiza a referência ao chat. A `1.2.0` define o que cada sessão escreve em H00 e como a coordenação muda de sessão, limita os índices do repositório à pasta padrão e põe a versão adotada no nome da cópia arquivada. Uma série aberta na `1.1.1` guarda a cópia com `1.1.0` no nome do arquivo, que continua válido e não é renomeado. Não equivale às versões de outros protocolos de handoff. Use a cópia arquivada pela série, não uma versão mais recente escolhida silenciosamente.
 - Versões seguem `MAJOR.MINOR.PATCH`: quebra de campos, estados ou significado aumenta MAJOR; extensão compatível aumenta MINOR; correção editorial sem efeito operacional aumenta PATCH.
 - Migrar uma série ativa exige registrar versão anterior/nova, diferenças, decisão que autoriza a mudança e fatias afetadas; preserve a cópia anterior e o histórico. Versão indisponível ou desconhecida impede interpretar automaticamente ações dependentes dela.
 - A versão do protocolo é distinta da revisão do plano e da revisão do registro. Uma mudança de escopo não exige inventar outra versão do protocolo.

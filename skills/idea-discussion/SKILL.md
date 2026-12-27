@@ -18,7 +18,7 @@ ESPERA_MAXIMA_MINUTOS: 30
 FUSO_HORARIO: padrão
 IDIOMA_PREFERENCIAL: padrão
 PROTOCOLO: idea-discussion
-VERSAO_PROTOCOLO: 1.1.0
+VERSAO_PROTOCOLO: 1.2.0
 ```
 
 # Discussão de ideias entre IAs
@@ -43,7 +43,7 @@ VERSAO_PROTOCOLO: 1.1.0
 ```text
 PASTA_CONVERSA/
   README.md                          # assunto, parâmetros e índice
-  protocol/idea-discussion-1.1.0.md    # versão adotada, preservada
+  protocol/idea-discussion-1.2.0.md    # versão adotada, preservada
   messages/000000.md                 # abertura e estado inicial
   messages/000001.md                 # contribuição e estado resultante
   inbox/                             # entradas humanas e avisos
@@ -52,7 +52,7 @@ PASTA_CONVERSA/
 
 - O participante 1 valida os parâmetros e cria a pasta sem sobrescrever registros. Se ela existir, confira identidade e estado; entrada ou retomada usa a mesma pasta, não uma nova cópia por sessão.
 - O README registra o assunto original em termos autocontidos, limites, questões a responder, fontes iniciais, parâmetros efetivos e participantes. Uma referência à conversa humana precisa ser materializada antes da transferência.
-- Arquive o conteúdo operacional integral desta versão em `protocol/idea-discussion-1.1.0.md`: este arquivo, do bloco de parâmetros até o fim, sem o cabeçalho de metadados, com só o bloco de parâmetros inicial preenchido pelos valores adotados; a versão da coletânea pode evoluir sem mudar a conversa ativa.
+- Arquive o conteúdo operacional integral desta versão em `protocol/idea-discussion-1.2.0.md`: este arquivo, do bloco de parâmetros até o fim, sem o cabeçalho de metadados, com só o bloco de parâmetros inicial preenchido pelos valores adotados; a versão da coletânea pode evoluir sem mudar a conversa ativa.
 - Crie `messages/000000.md` com revisão `0`, rodada atual `1`, estado `DISCUSSAO`, próximo `1`, limite e consolidador configurados e entradas aplicadas vazias.
 - Entregue imediatamente o caminho absoluto e um convite por participante restante; depois publique sua análise inicial na sequência normal. Gerar convites não cria agentes nem envia mensagens automaticamente.
 - Todas as sessões usam a pasta absoluta informada, mesmo que tenham diretórios de trabalho diferentes. O participante 1 mantém o índice em seus turnos; o consolidador completa os links no encerramento.
@@ -69,6 +69,7 @@ PASTA_CONVERSA/
 - Os convidados escrevem nesta mesma pasta, pelo caminho absoluto do convite, mesmo quando trabalham em outro checkout; a cópia que o checkout deles tiver não é a conversa.
 - Liste e leia os arquivos da conversa pelo caminho exato. A busca do repositório pode estar configurada para pular os registros de trabalho.
 - Use nomes de arquivo e de pasta em minúsculas, com números e hífens, sem espaços nem acentos.
+- A pasta pode ser publicada com o repositório. Além de segredos e dados pessoais, deixe de fora os detalhes de máquinas, endereços e contas internos: descreva-os de forma genérica.
 - Commit e push da pasta seguem as autorizações recebidas e as regras do repositório; este protocolo não os faz por conta própria. Arquivos temporários de publicação não são versionados.
 
 ## Mensagens e escrita
@@ -77,11 +78,11 @@ PASTA_CONVERSA/
 - O estado vigente é o da última mensagem da cadeia contínua iniciada em `000000.md`; valide o vínculo e o SHA-256 da anterior. Não ignore lacunas ou corrupção para usar o maior número encontrado.
 - Prepare a mensagem completa sob nome temporário fora do padrão. Releia o estado, confirme sua vez e publique atomicamente, sem substituir destino existente; releia o arquivo publicado para conferir o resultado.
 - Se o número já existir, releia e reavalie a ação. Não use uma operação que sobrescreva após uma simples verificação de existência; sem garantia de publicação segura, informe a limitação antes de escrever.
-- Só o participante indicado por `PROXIMO` publica a próxima mensagem. Em `DECISAO_HUMANA`, somente o participante 1 registra uma instrução humana que retome ou encerre a atividade.
+- Só o participante indicado por `PROXIMO` publica a próxima mensagem. Em `DECISAO_HUMANA`, somente o participante 1 registra uma instrução humana que retome ou encerre a atividade. A única exceção é o encerramento pedido pelo humano com o dono da vez ausente, descrito em Turnos e estados.
 - Correções são novos eventos. Não formate nem reescreva mensagens anteriores; depois de uma interrupção, confira se seu evento já foi publicado antes de tentar novamente.
 
 ```text
-PROTOCOLO: idea-discussion@1.1.0
+PROTOCOLO: idea-discussion@1.2.0
 REVISAO: <número do arquivo>
 ANTERIOR: <arquivo anterior ou nenhuma na abertura>
 SHA256_ANTERIOR: <hash ou nenhum na abertura>
@@ -131,6 +132,7 @@ ENTRADAS_APLICADAS: <lista cumulativa de IDs da inbox ou nenhuma>
 - Durante a discussão, pedidos de ampliar o limite ou mudar o consolidador são aplicados pelo dono da vez, a partir de entrada humana registrada. Não diminua o limite para apagar rodadas realizadas; registre encerramento antecipado como tal.
 - Um pedido humano de encerrar antecipadamente pode levar à consolidação do material disponível, pelo dono da vez ou pelo participante 1 em espera por decisão. Registre participantes e rodadas faltantes; não invente suas posições.
 - Se o pedido for cancelar, e não sintetizar, o responsável pela transição publica `ENCERRADA` com motivo e pendências, sem criar `brainstorm.md`. O encerramento deve distinguir cancelamento de síntese concluída.
+- Se o dono da vez não vai continuar, o humano indica quem registra o encerramento antecipado, a troca de consolidador ou o cancelamento. Esse participante publica o evento de `controle` fora da vez, citando a instrução. Sem essa indicação, ninguém escreve fora da vez.
 
 ## Entrada humana durável
 
@@ -176,10 +178,10 @@ ENTRADAS_APLICADAS: <lista cumulativa de IDs da inbox ou nenhuma>
 
 ## Espera, retomada e falhas
 
-- Quando for sua vez, aja; caso contrário, prefira espera por alteração no filesystem ou consulte no intervalo configurado. Leia metadados e apenas conteúdo novo, sem relatar ausência de novidades.
+- Quando for sua vez, aja; caso contrário, aguarde sem ocupar a conversa. Deixe a espera com uma tarefa em segundo plano que reative esta sessão quando surgir um arquivo novo: por alteração no filesystem ou, como alternativa, por consulta no intervalo configurado. Ela lê metadados e apenas conteúdo novo, num processo que não invoca o modelo a cada ciclo, e não relata ausência de novidades.
 - Após a espera máxima sem progresso, registre um aviso na inbox, entregue o ponto de retomada e encerre a espera local. Não pule participantes, invente contribuições ou assuma sua identidade.
 - Em `DECISAO_HUMANA`, informe a escolha necessária e encerre a espera, salvo pedido expresso para permanecer disponível. Em `ENCERRADA` ou `ABORTADA`, pare o acompanhamento.
-- Se o ambiente não suportar espera contínua, diga isso uma vez. Não prometa monitoramento em segundo plano sem mecanismo ativo.
+- Se o ambiente não reativar a sessão, diga isso uma vez, entregue o ponto de retomada e encerre o turno; o humano avisa quando houver novidade. Só mantenha o turno aberto em espera com consentimento dele. Não prometa monitoramento em segundo plano sem mecanismo ativo.
 - Para retomar um participante, o humano confirma que a sessão anterior encerrou. A nova sessão conserva o número, lê protocolo arquivado, README, mensagens e inbox, e age pelo estado real do disco.
 - Compactação preserva o identificador da mesma sessão; nenhum participante publica duas vezes na mesma rodada. Histórico e entradas duráveis são a base da continuidade.
 - Temporários são ignorados; colisão de publicação exige releitura. Lacuna, hash divergente, autoria fora da vez, rodada incoerente ou transição inválida confirmada suspendem a atividade.
@@ -193,7 +195,7 @@ ENTRADAS_APLICADAS: <lista cumulativa de IDs da inbox ou nenhuma>
 ```text
 PASTA_CONVERSA: <caminho absoluto real>
 PARTICIPANTE: <número atribuído>
-PROTOCOLO: idea-discussion@1.1.0
+PROTOCOLO: idea-discussion@1.2.0
 
 Leia o README.md dessa pasta e a cópia do protocolo indicada nele.
 Entre na conversa existente com o número atribuído, forme sua própria análise
@@ -201,7 +203,7 @@ do assunto e siga o estado das mensagens. Não crie outra pasta nem escreva
 fora da sua vez. Preserve divergências e os limites exploratórios da atividade.
 ```
 
-- `idea-discussion@1.0.0` é a primeira versão deste protocolo agnóstico; `1.1.0` acrescenta os valores padrão dos parâmetros e a pasta padrão dentro do repositório, sem mudar campos, estados ou mensagens. Não equivale a versões de outros protocolos de brainstorm. Use a cópia adotada e não migre conversas ativas silenciosamente.
+- `idea-discussion@1.0.0` é a primeira versão deste protocolo agnóstico; `1.1.0` acrescenta os valores padrão dos parâmetros e a pasta padrão dentro do repositório, sem mudar campos, estados ou mensagens. A `1.2.0` tira a espera do turno da conversa e deixa o humano indicar quem registra um encerramento quando o dono da vez não continua, também sem mudar campos, estados ou mensagens. Não equivale a versões de outros protocolos de brainstorm. Use a cópia adotada e não migre conversas ativas silenciosamente.
 - Versões seguem `MAJOR.MINOR.PATCH`: quebra de contrato, extensão compatível ou correção editorial. Revisão da conversa e rodada são contadores distintos da versão do protocolo.
 - Mudança de protocolo ou retomada de formato desconhecido exige avaliação explícita e nova pasta, preservando a origem. Uma conversa encerrada não é reaberta.
 - Uma síntese pode ser insumo para planejamento ou revisão posteriormente solicitados. Esses protocolos permanecem independentes; o chat pode avisar sobre eventos, mas não substitui o estado desta pasta.

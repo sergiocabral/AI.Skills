@@ -1,6 +1,7 @@
 # Confere, a cada push e a cada pull request, se todo documento Markdown do
 # repositório tem link no README.md e se os links do README.md apontam arquivos
-# que existem. Testa o AI.Chat nas duas plataformas, inclusive no merge proposto.
+# que existem, e se cada skill usa uma só versão nos moldes e no nome da cópia
+# arquivada. Testa o AI.Chat nas duas plataformas, inclusive no merge proposto.
 name: Check
 
 on:
@@ -35,6 +36,15 @@ jobs:
           while IFS= read -r link; do
             [[ -z $link || -e $link ]] || { echo "README.md: broken link: $link"; status=1; }
           done <<< "$links"
+          # A versão do início de cada SKILL.md vale nos moldes e no nome da cópia arquivada.
+          for file in skills/*/SKILL.md; do
+            skill=$(basename "$(dirname "$file")")
+            version=$(sed -n 's/^VERSAO_PROTOCOLO: \([0-9][0-9.]*\)$/\1/p' "$file" | head -n 1)
+            [[ -n $version ]] || { echo "$file: no VERSAO_PROTOCOLO"; status=1; continue; }
+            while IFS= read -r found; do
+              [[ -z $found || $found == "$version" ]] || { echo "$file: version $found where $version is expected"; status=1; }
+            done < <(grep -oE "(protocol/$skill-|P(ROTOCOLO|rotocolo): $skill@)[0-9]+\.[0-9]+\.[0-9]+" "$file" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' || true)
+          done
           ((status)) || echo 'No problems.'
           exit "$status"
 
