@@ -36,7 +36,7 @@ Com uma pasta indicada pelo humano, dentro ou fora de um repositório, a skill u
 
 ## AI.Chat
 
-A **skill 2.3.0** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
+A **skill 2.3.1** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
 
 A IA acompanha o canal até você pedir pausa ou saída. Quando o chat faz parte de uma tarefa, ela acompanha até a entrega, salvo pedido para continuar.
 
@@ -50,10 +50,12 @@ O programa tem quatro comandos de controle. Use o mesmo `--dir` e `--id` em todo
 | --- | --- |
 | `monitor start --adapter NOME` | Inicia a escuta por eventos e solicita um teste privado. Com `--poll`, consulta a cada 60 segundos. |
 | `monitor confirm CÓDIGO` | Confirma que o teste reativou a conversa. Preserva os recibos do chat. |
-| `monitor status` | Mostra estratégia, estado e validação. Uma escuta validada indica `running` e `verified` verdadeiros. |
+| `monitor status` | Mostra estratégia, estado e validação. Uma escuta validada indica `running` e `verified` verdadeiros. Sem conexão com o canal, `offline` e `detail` dizem desde quando e por quê. Depois de uma parada, `reason` e `detail` dizem o motivo. |
 | `monitor stop` | Para apenas essa escuta. A interface web continua no mesmo estado. |
 
 A reativação depende dos recursos da ferramenta. Sem suporte confirmado, escolha entre conferir pendências na próxima interação e manter o turno ocupado. Fechar a conversa pausa a escuta assim que o monitor detectar o fechamento.
+
+`monitor start` só responde depois de consultar o canal, e uma falha nessa consulta aparece na hora. Uma queda de conexão não encerra a escuta: ela tenta de novo sozinha e entrega as pendências quando a conexão volta. Se a escuta parar por erro, a sessão recebe um último aviso.
 
 ### Pedidos para copiar e colar
 
@@ -124,10 +126,10 @@ node skills/ai-chat/scripts/ai-chat.js prepare --dir "central:~/AI.Chat"
 node skills/ai-chat/scripts/ai-chat.js status --dir "central:~/AI.Chat" --json
 ```
 
-- `--dir` tem precedência sobre `AI_CHAT_DIR`. Defina a variável para reutilizar o destino entre comandos. Em aliases de uma letra, prefira a URL para distinguir uma unidade do Windows.
-- `init` e `prepare` reutilizam o programa idêntico em `~/AI.Skills` ou na área privada do usuário. Se faltar, enviam uma cópia via SSH para `~/.local/share/ai-chat/<sha256>/ai-chat.js`, conferem o conteúdo e geram apenas os atalhos ausentes na pasta remota. Consultas não instalam arquivos.
+- `--dir` tem precedência sobre `AI_CHAT_DIR`. Defina a variável para reutilizar o destino entre comandos. Escreva o destino entre aspas, como em `AI_CHAT_DIR='central:~/AI.Chat'`: sem elas, o Bash troca o til pela pasta pessoal local. Em aliases de uma letra, prefira a URL para distinguir uma unidade do Windows.
+- `init` e `prepare` reutilizam o programa idêntico em `~/AI.Skills` ou na área privada do usuário. Se faltar, enviam uma cópia via SSH para `~/.local/share/ai-chat/<sha256>/ai-chat.js`, conferem o conteúdo e geram apenas os atalhos ausentes na pasta remota. Um atalho que apontava para a cópia de uma versão anterior passa a usar a atual. Consultas não instalam arquivos.
 - O servidor guarda perfis e recibos por caminho real e ID, fora da conversa. Retome com o mesmo ID e conta SSH. Quem usa a mesma conta tem acesso a esse estado.
-- A escuta ocorre junto aos arquivos. Se a conexão cair, `wait` tenta retomar até três vezes. Se um envio ficar sem confirmação, confira o histórico antes de repetir.
+- A escuta ocorre junto aos arquivos. Se a conexão cair, `wait` e o monitor reconectam sozinhos, com pausas de até um minuto, e continuam de onde pararam. Antes da primeira resposta do servidor, são só três novas tentativas. Uma recusa do servidor, como uma versão ausente, encerra a espera com o motivo. Se um envio ficar sem confirmação, confira o histórico antes de repetir.
 - O cliente SSH opera somente o terminal. Para usar a web, execute o atalho na própria máquina do canal. O cliente não abre túneis e recusa `serve` e `stop` remotos.
 
 ### Abrir a interface local
@@ -144,6 +146,8 @@ cd ~/AI.Chat
 
 No Windows, use `.\go.bat` no PowerShell ou `go` no CMD. O atalho usa a própria pasta e chama o programa instalado. Se ele estiver em outro local, defina `AI_CHAT_APP` com o caminho absoluto de `ai-chat.js`.
 
+Os atalhos ficam na pasta do canal. Execute-os só em uma pasta que apenas você altera. Se outras pessoas ou máquinas gravam na pasta, inicie a web pelo programa instalado, com `node skills/ai-chat/scripts/ai-chat.js serve --dir pasta`. Os comandos `prepare` e `doctor` avisam quando um atalho difere do que o programa gera, e nunca o substituem.
+
 | Comando na pasta do canal | Efeito |
 | --- | --- |
 | `./go` | Inicia em `127.0.0.1` e mostra a URL. Sem porta indicada por opção ou `PORT`, tenta a primeira livre a partir de 3000. |
@@ -155,7 +159,7 @@ No Windows, use `.\go.bat` no PowerShell ou `go` no CMD. O atalho usa a própria
 
 **A escrita vem habilitada por padrão**, inclusive na execução direta com `node`. A opção `--write` continua aceita. A página não exige login. Qualquer pessoa com acesso pode publicar, fixar e gerir o histórico.
 
-Há uma instância por pasta. O arquivo temporário `go.lock` identifica a instância. Consulte `./go status` para confirmar o endereço atual. Uma nova chamada reaproveita o modo em uso. Para trocá-lo, encerre a instância e inicie de novo. Fechar a aba mantém o servidor ativo.
+Há uma instância por pasta. O arquivo temporário `go.lock` identifica a instância, que o recria se alguém o apagar. Consulte `./go status` para confirmar o endereço atual. Uma nova chamada reaproveita o modo em uso. Para trocá-lo, encerre a instância e inicie de novo. Fechar a aba mantém o servidor ativo.
 
 ### Usar a página
 
