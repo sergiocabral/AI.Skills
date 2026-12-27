@@ -11,18 +11,30 @@ const path = require('node:path');
 const { parseArgs } = require('node:util');
 const { randomBytes, randomInt, createHash } = require('node:crypto');
 
+const version = '2.3.1';
 const protocol = 'ai-chat@2.0.0';
 const commands = ['serve', 'stop', 'prepare', 'init', 'wait', 'monitor', 'inbox', 'ack', 'read', 'send', 'reply', 'sessions', 'history', 'search', 'pinned', 'status', 'doctor'];
 const types = ['chegada', 'conversa', 'coordenacao', 'despedida'];
 const pattern = /^(\d{4}-\d\d-\d\d)_(\d\d-\d\d-\d\d)Z_([a-f0-9]{12})(\.pinned)?\.txt$/;
 const senderId = /^(?:[0-9a-f]{6}|humano-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const messageId = /^[a-f0-9]{12}$/;
+const recordMark = '[Só registro] ';
 const randomId = n => randomBytes(n).toString('hex');
 const normalize = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const slug = text => normalize(text).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const unique = values => [...new Set(values)];
 const list = value => !value || value === '-' ? [] : value.split(',').map(v => v.trim());
 const field = values => values.length ? values.join(', ') : '-';
+// Um assunto automático sai do começo do texto, sem quebras nem caracteres de controle.
+const headline = text => Array.from((text || '').replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim()).slice(0, 58).join('');
+// No terminal, um caractere de controle recebido pelo canal aparece como marca, sem efeito.
+const printable = text => String(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]/g, '\ufffd');
+// JSON deixa crus os controles acima de U+007F e os separadores U+2028 e U+2029, que leitores
+// por linha tomam por quebras. Escapados, o valor lido continua o mesmo.
+const wire = value => JSON.stringify(value).replace(/[\x7f-\x9f\u2028\u2029]/g,
+  c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+// O shell só expande o til fora de aspas. Aqui o til inicial sempre indica a pasta pessoal.
+const expandHome = dir => /^~(?=$|[\\/])/.test(dir) ? path.join(os.homedir(), dir.slice(1)) : dir;
 const pageSize = 30;
 let folder, options, writable;
 
@@ -112,14 +124,14 @@ function directory(trash = false, create = false) {
 // O cache pertence ao processo. As chaves lógicas sobrevivem à fixação e à restauração.
 function scan(trash = false, previous = new Map()) {
   const dir = directory(trash);
-  const entries = new Map(), issues = [], ids = new Set();
-  if (!dir) return { entries, issues, ids };
+  const found = new Map(), issues = [], ids = new Set();
+  if (!dir) return { entries: found, issues, ids };
   for (const name of fs.readdirSync(dir).sort()) {
     const match = name.match(pattern);
     if (!match) continue;
     const id = match[3];
     if (ids.has(id)) {
-      entries.delete(id);
+      found.delete(id);
       issues.push(name + ' — ID duplicado.');
       continue;
     }
@@ -128,18 +140,23 @@ function scan(trash = false, previous = new Map()) {
       const filename = path.join(dir, name);
       const stamp = regular(filename);
       const old = previous.get(id);
-      if (old?.stamp === stamp && old.name === name) entries.set(id, old);
+      if (old?.stamp === stamp && old.name === name) found.set(id, old);
       else {
         const raw = fs.readFileSync(filename, { encoding: 'utf8', flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW });
-        entries.set(id, { name, stamp, message: decode(raw, match) });
+        found.set(id, { name, stamp, written: Number(stamp.split('/')[3]), message: decode(raw, match) });
       }
     } catch (error) {
       if (error.code !== 'ENOENT') issues.push(name + ' — ' + (error.status ? error.message : error.code || 'Falha de leitura.'));
     }
   }
-  return { entries, issues, ids };
+  // O nome ordena por segundo. No mesmo segundo vale a ordem de gravação, e a resposta segue a pergunta.
+  const second = entry => entry.name.slice(0, 20);
+  const rows = [...found].sort(([, a], [, b]) => second(a) < second(b) ? -1 : second(a) > second(b) ? 1
+    : a.written - b.written || (a.name < b.name ? -1 : 1));
+  return { entries: new Map(rows), issues, ids };
 }
 
+// A última mensagem de cada autor informa o estado dele: despedida ou só registro.
 function participants(entries) {
   const people = new Map();
   for (const { message: m } of entries.values()) {
@@ -148,25 +165,31 @@ function participants(entries) {
     people.delete(from);
     people.set(from, {
       id: from, display, human, tool, provider, model, last: utc, type,
+      record: !human && m.subject.startsWith(recordMark),
       count: (prev?.count || 0) + 1, index: prev?.index ?? people.size
     });
   }
   return [...people.values()].reverse();
 }
 
+// A busca cobre o que a pessoa lê e os códigos. Tipo e estado ficam de fora para não casar com tudo.
 function matchesTerm(entry, term) {
   if (!term) return true;
-  entry.search ??= normalize(Object.values(entry.message).join(' '));
+  const m = entry.message;
+  entry.search ??= normalize([m.id, m.utc, m.from, m.display, m.work, m.subject, ...m.mentions, ...m.replies, m.body].join(' '));
   return entry.search.includes(term);
 }
 
-// O link publica de uma só vez, sem substituir um arquivo criado por outro processo.
-function writeNew(profile, { text, mentions = [], replies = [], type = 'conversa', work = '-', subject }, channel) {
+// Publica de uma só vez, sem substituir um arquivo criado por outro processo. Mover mensagens
+// para a lixeira não tira ninguém do canal: ela só é lida se faltar um destinatário ou uma original.
+function writeNew(profile, { text, mentions = [], replies = [], type = 'conversa', work = '-', subject }, channel, bin) {
   check(typeof text === 'string' && text.trim(), 'Informe o texto da mensagem.');
   check(Array.isArray(mentions) && Array.isArray(replies), 'Menções e respostas devem ser listas.');
   const senders = new Set(participants(channel.entries).map(p => p.id));
-  check(mentions.every(id => senders.has(id)), 'Um dos destinatários não está no canal.');
-  check(replies.every(id => channel.entries.has(id)), 'Uma das mensagens originais não está disponível.', 409);
+  const archived = () => (bin ??= scan(true)).entries;
+  check(mentions.every(id => senders.has(id) || [...archived().values()].some(e => e.message.from === id)),
+    'Um dos destinatários não está no canal.');
+  check(replies.every(id => channel.entries.has(id) || archived().has(id)), 'Uma das mensagens originais não está disponível.', 409);
   const body = text.trim().replace(/\r\n?/g, '\n');
   const stamp = new Date().toISOString().slice(0, 19).replace('T', '_').replaceAll(':', '-') + 'Z';
   const trash = directory(true);
@@ -175,18 +198,30 @@ function writeNew(profile, { text, mentions = [], replies = [], type = 'conversa
   do { id = randomId(6); } while (channel.ids.has(id) || reserved.has(id));
   const raw = encode({
     ...profile, id, type, mentions: unique(mentions), replies: unique(replies), work, body,
-    subject: subject || Array.from(body.replace(/\s+/g, ' ')).slice(0, 58).join('')
+    subject: subject || headline(body)
   });
   const name = stamp + '_' + id + '.txt';
   const temp = path.join(directory(), '.ai-chat-' + randomId(16) + '.tmp');
   const fd = fs.openSync(temp, 'wx', 0o600);
   try {
     try { fs.writeFileSync(fd, raw); } finally { fs.closeSync(fd); }
-    fs.linkSync(temp, path.join(folder, name));
+    place(temp, path.join(folder, name));
     return { id, name };
   } finally {
-    fs.unlinkSync(temp);
+    fs.rmSync(temp, { force: true });
   }
+}
+
+// O link é atômico e recusa um destino que já existe. Onde o volume não aceita links, como exFAT
+// e algumas pastas de rede, a troca de nome também publica o arquivo de uma só vez.
+function place(source, target) {
+  try { fs.linkSync(source, target); }
+  catch (error) {
+    if (['EEXIST', 'ENOENT'].includes(error.code)) throw error;
+    check(!fs.existsSync(target), 'Já existe um arquivo com esse nome.', 409);
+    return fs.renameSync(source, target);
+  }
+  fs.rmSync(source, { force: true });
 }
 
 function monitor(callback) {
@@ -225,10 +260,9 @@ function stateFile(id, extension) {
 }
 
 // Os atalhos são descartáveis. Todo o comportamento permanece no programa instalado.
-function launchers() {
-  const local = __filename;
-  const posix = process.platform === 'win32' ? '' : local.replaceAll("'", "'\\''");
-  const windows = process.platform === 'win32' ? local.replaceAll('%', '%%') : '';
+// Cada um guarda o caminho do programa que o criou. O do outro sistema fica sem caminho.
+function launchers(posix = process.platform === 'win32' ? '' : __filename.replaceAll("'", "'\\''"),
+  windows = process.platform === 'win32' ? __filename.replaceAll('%', '%%') : '') {
   const go = `#!/bin/sh
 # AI.Chat
 set -eu
@@ -270,19 +304,45 @@ exit /b 2
   return { go, 'go.bat': bat };
 }
 
+// Compara um atalho com o texto que este programa gera. Um arquivo editado, trocado ou que não é
+// regular nunca é reescrito: a pessoa confere antes de executar.
+function launcher(name) {
+  const file = path.join(directory(), name);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return { file, state: 'absent' };
+  if (!stat.isFile() || stat.size > 8192) return { file, state: 'changed' };
+  const text = fs.readFileSync(file, { encoding: 'utf8', flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW });
+  const app = text.match(name === 'go' ? /^  app='(.*)'$/m : /^if defined app goto check\r\nset "app=(.*)"\r$/m)?.[1];
+  if (app === undefined || text !== launchers(app, app)[name]) return { file, state: 'changed' };
+  // Só a cópia que um prepare por SSH instala muda de pasta a cada versão do programa.
+  const managed = /[\\/]ai-chat[\\/][a-f0-9]{64}[\\/]ai-chat\.js$/;
+  const stale = text !== launchers()[name] && managed.test(app) && managed.test(__filename);
+  return { file, state: stale ? 'stale' : 'kept' };
+}
+
 function prepare() {
-  const created = [], preserved = [];
+  const created = [], preserved = [], updated = [], changed = [];
   for (const [name, content] of Object.entries(launchers())) {
-    const file = path.join(directory(), name);
+    const { file, state } = launcher(name);
     try {
-      fs.writeFileSync(file, content, { flag: 'wx', mode: name === 'go' ? 0o700 : 0o600 });
-      created.push(name);
+      if (state === 'absent') {
+        fs.writeFileSync(file, content, { flag: 'wx', mode: name === 'go' ? 0o700 : 0o600 });
+        created.push(name);
+        continue;
+      }
+      if (state === 'stale') {
+        replaceFile(file, content, name === 'go' ? 0o700 : 0o600);
+        updated.push(name);
+        continue;
+      }
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      preserved.push(name);
+      // Outro processo criou o atalho, ou a pasta não aceita a troca. O atalho atual continua valendo.
+      if (state === 'absent' && error.code !== 'EEXIST') throw error;
     }
+    preserved.push(name);
+    if (state === 'changed') changed.push(name);
   }
-  return { folder, created, preserved };
+  return { folder, created, preserved, ...(updated.length ? { updated } : {}), ...(changed.length ? { changed } : {}) };
 }
 
 const capitals = [
@@ -327,8 +387,9 @@ function withCapital(people, create) {
   }
 }
 
+// Nomes e IDs de quem só tem mensagens na lixeira continuam reservados.
 function init(channel) {
-  const people = participants(channel.entries);
+  const people = [...participants(channel.entries), ...participants(scan(true).entries)];
   const create = display => saveIdentity(people, display);
   return options.name ? create(options.name) : withCapital(people, create);
 }
@@ -365,26 +426,37 @@ function describe(m) {
   return { id: m.id, utc: m.utc, from: m.from, display: m.display, type: m.type, pinned: m.pinned, subject: m.subject };
 }
 
+// O recibo de uma fixada leva a marca do arquivo, para que uma nova fixação volte a avisar.
 function receipt(entry) {
   return entry.message.id + (entry.message.pinned ? '@' + entry.stamp : '');
 }
 
+// Só a última mudança do nome distingue uma fixação da outra. Dispositivo, inode, tamanho e data
+// de escrita variam com montagens, cópias e restaurações, e fariam todas as fixadas voltarem.
+function pinMark(key) {
+  return key.replace(/@(?:[^/]*\/){4}/, '@');
+}
+
 function inbox(channel) {
   const file = stateFile(options.id, '.seen');
-  const seen = new Set(fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n') : []);
+  const seen = new Set((fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n') : []).map(pinMark));
   const pending = [];
+  // A resposta a uma mensagem que foi para a lixeira continua avisando quem a escreveu.
+  let bin;
+  const author = id => (channel.entries.get(id) ||
+    (bin ??= channel.bin = scan(true, channel.bin?.entries)).entries.get(id))?.message.from;
   for (const entry of channel.entries.values()) {
     const m = entry.message;
-    if (m.from === options.id || seen.has(receipt(entry))) continue;
+    if (m.from === options.id || seen.has(pinMark(receipt(entry)))) continue;
     if (options.all || m.pinned || m.mentions.includes(options.id) ||
-        m.replies.some(id => channel.entries.get(id)?.message.from === options.id)) pending.push(m);
+        m.replies.some(id => author(id) === options.id)) pending.push(m);
   }
   pending.sort((a, b) => Number(b.pinned) - Number(a.pinned));
   // Somente o monitor usa esta chave para esperar o recibo, inclusive de uma nova fixação.
   if (options.signalOnly) {
     const key = m => receipt(channel.entries.get(m.id));
     return { unread: pending.length, first: pending.length ? key(pending[0]) : null,
-      awaiting: !!options.awaiting && pending.some(m => key(m) === options.awaiting) };
+      awaiting: !!options.awaiting && pending.some(m => pinMark(key(m)) === pinMark(options.awaiting)) };
   }
   return { unread: pending.length, messages: pending.slice(0, options.limit).map(describe) };
 }
@@ -400,7 +472,7 @@ function waitForMessages(channel) {
     }
     function inspect() {
       try {
-        channel = scan(false, channel.entries);
+        channel = Object.assign(scan(false, channel.entries), { bin: channel.bin });
         const result = inbox(channel);
         if (result.unread) finish(result);
       } catch (error) { finish(null, error); }
@@ -420,10 +492,18 @@ function diagnostics(channel) {
   for (const { message: m } of channel.entries.values()) {
     if (Date.parse(m.utc) > Date.now() + 60000) issues.push(m.id + ' — horário UTC no futuro.');
     for (const ref of m.replies) {
-      if (!channel.ids.has(ref)) issues.push(m.id + ' — referência indisponível: ' + ref);
+      if (!channel.ids.has(ref) && !trash.ids.has(ref)) issues.push(m.id + ' — referência indisponível: ' + ref);
     }
   }
-  return { ok: !issues.length, issues };
+  // Um aviso pede conferência, sem invalidar o canal.
+  const notices = [];
+  for (const name of Object.keys(launchers())) {
+    if (launcher(name).state === 'changed') notices.push(name + ' — atalho diferente do gerado pelo AI.Chat. Confira o arquivo antes de executar.');
+  }
+  for (const name of fs.readdirSync(directory())) {
+    if (/\.txt$/i.test(name) && !pattern.test(name)) notices.push(name + ' — nome fora do padrão. Nenhuma sessão lê este arquivo.');
+  }
+  return { ok: !issues.length, issues, ...(notices.length ? { notices } : {}) };
 }
 
 async function command(action, args, channel, remote) {
@@ -437,18 +517,25 @@ async function command(action, args, channel, remote) {
     case 'sessions': return participants(entries);
     case 'doctor': return diagnostics(channel);
     case 'status': return {
-      folder, protocol, ...(remote ? { remote: true } : { web: await webControl() }),
+      folder, protocol, version, ...(remote ? { remote: true } : { web: await webControl() }),
       messages: entries.size, sessions: participants(entries).length,
       pinned: [...entries.values()].filter(e => e.message.pinned).length, invalid: channel.issues.length
     };
     case 'wait': return waitForMessages(channel);
     case 'inbox': return inbox(channel);
     case 'ack': {
-      check(args.length, 'Informe os IDs das mensagens processadas.');
-      const records = unique(args.flatMap(list)).map(byId);
+      const ids = unique(args.flatMap(list));
+      check(ids.length, 'Informe os IDs das mensagens processadas.');
+      check(ids.every(id => messageId.test(id)), 'Use IDs de mensagem com 12 dígitos hexadecimais.');
+      // Uma mensagem retirada entre a leitura e a confirmação não impede confirmar as demais.
+      const absent = ids.filter(id => !entries.has(id));
+      const bin = absent.length ? scan(true).entries : new Map();
+      const missing = absent.filter(id => !bin.has(id));
+      const records = ids.map(id => entries.get(id) || bin.get(id)).filter(Boolean);
+      check(records.length, 'Mensagem não encontrada: ' + missing.join(', '));
       const marks = unique(records.flatMap(e => [e.message.id, receipt(e)]));
       fs.appendFileSync(stateFile(options.id, '.seen'), marks.join('\n') + '\n', { mode: 0o600 });
-      return { acknowledged: records.map(e => e.message.id) };
+      return { acknowledged: records.map(e => e.message.id), ...(missing.length ? { missing } : {}) };
     }
     case 'read':
       check(args.length, 'Informe pelo menos um ID de mensagem.');
@@ -470,8 +557,7 @@ async function command(action, args, channel, remote) {
       const text = options.stdin ? fs.readFileSync(0, 'utf8') : options.message;
       let subject = options.subject;
       if (options.record) {
-        const title = subject || Array.from((text || '').trim().replace(/\s+/g, ' ')).slice(0, 58).join('');
-        subject = '[Só registro] ' + title.replace(/^\[Só registro\] */u, '');
+        subject = recordMark + (subject || headline(text)).replace(/^\[Só registro\] */u, '');
         check(subject.length <= 160, 'O assunto com o prefixo [Só registro] deve ter até 160 caracteres.');
       }
       return writeNew(identity(channel), { text, mentions, replies, type: options.type, work: options.work, subject }, channel);
@@ -485,7 +571,7 @@ const help = `AI.Chat · node ai-chat.js [serve] [pasta] [--port N] [--readonly]
 serve       Web local com escrita por padrão (--write). --readonly limita à leitura.
 status      Mostra o canal. Só em pasta local informa a URL e o modo da web.
 stop        Encerra só o servidor web do canal escolhido.
-prepare     Prepara a pasta e cria go e go.bat se ausentes.
+prepare     Prepara a pasta e cria go e go.bat se ausentes. Avisa em changed se um deles foi alterado.
 init        Sorteia uma capital e prepara os atalhos. Aceita --name, --tool, --provider, --model.
 send        --id S --message "texto" ou --stdin. Para uma pessoa, --human "nome" no lugar de --id.
 reply       ID... e as opções de send
@@ -499,7 +585,7 @@ monitor     start --id S --adapter NOME [--all] [--poll]. Escuta local em segund
             Use um adaptador privado em <estado>/ai-chat/adapters/NOME.cjs.
             Valide a retomada antes de anunciar a escuta. --poll consulta a cada 60 s.
 inbox       --id S [--all]. Fixadas, menções e respostas. --all inclui todo o histórico pendente.
-ack         --id S ID... Confirma as leituras somente para esta sessão.
+ack         --id S ID... Confirma as leituras somente para esta sessão. Lista em missing o que não existe mais.
 read        ID... Mostra o texto completo, sem confirmar a leitura.
 history     Histórico recente, inclusive as mensagens já lidas, sem alterar o estado.
 search      termo   |   pinned [termo]   |   sessions   |   doctor
@@ -510,44 +596,53 @@ Só registro: use send --record, sem wait. A web só inicia com serve ou sem com
 go.lock registra a instância local. Apelidos de IA em aliases.ini valem apenas na web.
 
 S = sessão (6 hex) ou, nas menções, humano-nome. ID = mensagem (12 hex).
---limit N limita resumos (padrão 30). --json retorna uma única linha.
+--limit N limita resumos (padrão 30). --json retorna uma única linha. --version mostra a versão.
 Pasta: argumento ou --dir, AI_CHAT_DIR, ~/AI.Chat. Porta: --port, PORT ou a primeira livre desde 3000. 0 pede uma porta ao sistema.
 SSH: host:~/canal, user@host:/pasta, ssh://user@host:2222/pasta ou ssh://host/C:/canal.
 Use init ou prepare para instalar a cópia necessária no servidor (Node.js 22+).
-Só terminal por SSH. A web é administrada no servidor. Em caso de envio incerto, confira history.`;
+Só terminal por SSH. A web é administrada no servidor. Em caso de envio incerto, confira history.
+Uma espera por SSH reconecta sozinha depois de uma queda. Escritas nunca são repetidas.`;
 
 function output(value) {
-  if (options.json) return console.log(JSON.stringify(value));
-  const print = m => console.log(`${m.pinned ? '★ ' : ''}${m.id}  ${m.utc}  ${m.display} (${m.from})  ${m.subject}`);
+  if (options.json) return console.log(wire(value));
+  const show = text => console.log(printable(text));
+  const print = m => show(`${m.pinned ? '★ ' : ''}${m.id}  ${m.utc}  ${m.display} (${m.from})  ${m.subject}`);
   if (Array.isArray(value)) {
     for (const item of value) {
       if (item.body) {
         print(item);
-        console.log(`Tipo: ${item.type} · Trabalho: ${item.work} · Menções: ${field(item.mentions)} · Respostas: ${field(item.replies)}\n${item.body}\n`);
-      } else console.log([item.id, item.display, item.tool, item.provider, item.model, item.last, item.type].filter(Boolean).join(' · '));
+        show(`Tipo: ${item.type} · Trabalho: ${item.work} · Menções: ${field(item.mentions)} · Respostas: ${field(item.replies)}\n${item.body}\n`);
+      } else show([item.id, item.display, item.tool, item.provider, item.model, item.last, item.type].filter(Boolean).join(' · '));
     }
   } else if (Array.isArray(value.messages)) {
-    console.log(`${value.unread ?? value.total} mensagem(ns)`);
+    show(`${value.unread ?? value.total} mensagem(ns)`);
     value.messages.forEach(print);
   } else {
     for (const [key, v] of Object.entries(value)) {
-      if (key === 'web') console.log(v ? 'Web · ' + webLabel(v) : 'Web desligada.');
-      else if (key === 'remote') console.log('SSH · Web administrada no servidor.');
-      else console.log(key + ': ' + (Array.isArray(v) ? v.join('\n') : v));
+      if (key === 'web') show(v ? 'Web · ' + webLabel(v) : 'Web desligada.');
+      else if (key === 'remote') show('SSH · Web administrada no servidor.');
+      else show(key + ': ' + (Array.isArray(v) ? v.join('\n') : v));
     }
   }
 }
 
 // Este trecho fixo roda com node -e em sh, cmd e PowerShell. Não inserir dados do
 // usuário no comando. O canal, a mensagem e a cópia opcional chegam como JSON.
+// O texto vai entre aspas duplas para o shell remoto: sem comentários, aspas duplas, cifrão,
+// crase ou barra invertida dobrada. A versão é conferida antes de carregar qualquer módulo,
+// porque um Node.js antigo não conhece o prefixo node: nem a sintaxe recente.
 function sshBootstrap() {
+  const report = (type, value, done) => process.stdout.write('AI_CHAT ' + JSON.stringify({ type, value })
+    .replace(/[\u2028\u2029]/g, c => String.fromCharCode(92) + 'u' + c.charCodeAt(0).toString(16)) + '\n', done);
+  const end = (type, value) => report(type, value, () => process.exit(0));
+  if (Number(process.versions.node.split('.')[0]) < 22) {
+    return end(process.platform === 'win32' ? 'error' : 'nvm', 'Node.js 22+ necessario no servidor.');
+  }
   const fs = require('node:fs');
   const path = require('node:path');
   const home = require('node:os').homedir();
   const hash = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
   const input = require('node:readline').createInterface({ input: process.stdin });
-  const report = (type, value, done) => process.stdout.write('AI_CHAT ' + JSON.stringify({ type, value }) + '\n', done);
-  const end = (type, value) => report(type, value, () => process.exit(0));
   let request, running = false;
   function matches(file) {
     const s = fs.lstatSync(file, { throwIfNoEntry: false });
@@ -564,9 +659,6 @@ function sshBootstrap() {
       try { fs.linkSync(tmp, app); }
       catch (e) { if (e.code !== 'EEXIST') throw e; }
     } finally { fs.rmSync(tmp, { force: true }); }
-  }
-  if (Number(process.versions.node.split('.')[0]) < 22) {
-    return end(process.platform === 'win32' ? 'error' : 'nvm', 'Node.js 22+ necessario no servidor.');
   }
   input.once('close', () => process.exit(1));
   report('ready');
@@ -596,9 +688,18 @@ function sshBootstrap() {
   });
 }
 
-function sshSession(destination, request, source, nvm = false, abortSignal) {
+// Servidores que só acham o Node.js depois de carregar o NVM e servidores que já responderam
+// neste processo. Uma escuta longa consulta os dois para não repetir conexões nem desistir cedo.
+const nvmHosts = new Set(), reached = new Set();
+const endpoint = destination => destination.host + ':' + (destination.port || '');
+// A escuta declara a versão que está em execução, mesmo se o arquivo mudar durante a espera.
+let program;
+
+function sshSession(destination, request, source, { signal, linked, nvm } = {}) {
+  const key = endpoint(destination);
+  const loader = nvm ?? nvmHosts.has(key);
   const code = sshBootstrap.toString().replace(/\s*\n\s*/g, ' ');
-  const node = nvm
+  const node = loader
     ? 'bash -c \'. "$HOME/.nvm/nvm.sh" && exec node "$@"\' ai-chat'
     : 'node';
   const args = ['-T', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
@@ -607,8 +708,8 @@ function sshSession(destination, request, source, nvm = false, abortSignal) {
   args.push('--', destination.host, node + ' -e "(' + code + ')()"');
   return new Promise((resolve, reject) => {
     const child = require('node:child_process').spawn('ssh', args, { windowsHide: true });
-    let response, stderr = '', ready = false, sent = false;
-    const send = value => child.stdin.write(JSON.stringify(value) + '\n');
+    let response, stderr = '', partial = '', ready = false, sent = false;
+    const send = value => child.stdin.write(wire(value) + '\n');
     const handshake = setTimeout(() => {
       stderr = 'O programa do servidor não respondeu em 30 s';
       child.kill();
@@ -623,39 +724,53 @@ function sshSession(destination, request, source, nvm = false, abortSignal) {
     };
     process.once('SIGINT', cancel);
     process.once('SIGTERM', cancel);
-    abortSignal?.addEventListener('abort', cancel, { once: true });
+    signal?.addEventListener('abort', cancel, { once: true });
     child.stderr.setEncoding('utf8').on('data', data => { stderr = (stderr + data).slice(-2048); });
-    const lines = require('node:readline').createInterface({ input: child.stdout });
-    lines.on('line', line => {
+    function frame(line) {
       if (!line.startsWith('AI_CHAT ')) return;
-      let frame;
-      try { frame = JSON.parse(line.slice(8)); }
+      let data;
+      try { data = JSON.parse(line.slice(8)); }
       catch { child.kill(); return; }
-      if (frame.type === 'ready' && !ready) {
+      if (data.type === 'ready' && !ready) {
         clearTimeout(handshake);
         ready = true;
+        reached.add(key);
+        if (loader) nvmHosts.add(key);
+        linked?.();
         send(request);
-      } else if (frame.type === 'install' && ready && !sent && ['init', 'prepare'].includes(request.action)) {
+      } else if (data.type === 'install' && ready && !sent && ['init', 'prepare'].includes(request.action)) {
         sent = true;
         send(source.toString('base64'));
-      } else response = frame;
+      } else response = data;
+    }
+    // Só a quebra de linha separa os quadros. Um leitor de linhas também dividiria em U+2028 e U+2029.
+    child.stdout.setEncoding('utf8').on('data', chunk => {
+      const rows = (partial + chunk).split('\n');
+      partial = rows.pop();
+      for (const row of rows) frame(row.replace(/\r$/, ''));
     });
-    child.on('error', e => reject(e.code === 'ENOENT' ? new Error('OpenSSH não encontrado. Instale o cliente ssh.') : e));
-    child.once('close', (code, signal) => {
+    child.on('error', e => reject(Object.assign(
+      e.code === 'ENOENT' ? new Error('OpenSSH não encontrado. Instale o cliente ssh.') : e, { final: true })));
+    child.once('close', (code, ended) => {
       clearTimeout(handshake);
       clearInterval(heartbeat);
       process.off('SIGINT', cancel);
       process.off('SIGTERM', cancel);
-      abortSignal?.removeEventListener('abort', cancel);
+      signal?.removeEventListener('abort', cancel);
       if (process.exitCode === 130) return resolve(null);
       if (response?.type === 'result') return resolve(response.value);
-      if (response?.type === 'error') return reject(new Error(response.value));
-      if (!nvm && !ready && (code === 127 || response?.type === 'nvm')) {
-        return resolve(sshSession(destination, request, source, true, abortSignal));
+      if (response?.type === 'error') return reject(Object.assign(new Error(response.value), { final: true }));
+      if (!ready && !loader && (code === 127 || response?.type === 'nvm')) {
+        return resolve(sshSession(destination, request, source, { signal, linked, nvm: true }));
       }
-      const detail = stderr.trim() || signal || 'conexão encerrada sem resposta';
+      if (!ready && loader && nvm === undefined && code === 127) {
+        nvmHosts.delete(key);
+        return resolve(sshSession(destination, request, source, { signal, linked, nvm: false }));
+      }
+      const detail = stderr.trim() || ended || 'conexão encerrada sem resposta';
       const hint = code === 255 ? 'Confira o acesso com ssh e a chave do servidor.' : 'Confira SSH e Node.js 22+ no servidor.';
-      const transient = !process.exitCode && code === 255 &&
+      // Depois de pronto, o programa do servidor sempre termina com um quadro. Sem ele, a conexão caiu.
+      const transient = ready || code === 255 &&
         /connection (?:closed|reset|timed out|refused)|broken pipe|network is unreachable|timeout, server|connection to .* closed|no route to host/i.test(stderr);
       const uncertain = ready && ['send', 'reply'].includes(request.action)
         ? ' Envio sem confirmação. Confira o histórico antes de repetir.' : '';
@@ -664,8 +779,8 @@ function sshSession(destination, request, source, nvm = false, abortSignal) {
   });
 }
 
-async function remoteCommand(destination, action, args, signal) {
-  const source = fs.readFileSync(__filename);
+async function remoteCommand(destination, action, args, signal, notice) {
+  const source = program ??= fs.readFileSync(__filename);
   const digest = createHash('sha256').update(source).digest('hex');
   const settings = { ...options, dir: destination.dir };
   if (settings.stdin && ['send', 'reply'].includes(action)) {
@@ -676,15 +791,29 @@ async function remoteCommand(destination, action, args, signal) {
   const request = { action, args, settings, digest };
   if (action !== 'wait' && !(action === 'inbox' && settings.signalOnly)) return sshSession(destination, request, source);
 
-  // Reconectar somente a escuta e suas consultas. Nunca repita escritas.
+  // Só a escuta e as consultas dela reconectam, porque apenas leem. Uma escrita nunca é repetida.
+  // Um servidor que já respondeu neste processo provou acesso, Node.js e versão. Depois disso uma
+  // queda é passageira: a escuta insiste, com pausas de até um minuto, até a conexão voltar ou o
+  // prazo acabar. Antes disso, só três novas tentativas. Uma recusa do servidor encerra na hora,
+  // e oito sessões seguidas que caem logo depois de prontas indicam um defeito, não uma queda.
   const deadline = settings.timeout && Date.now() + settings.timeout * 1000;
-  for (let attempt = 0; ; attempt++) {
+  for (let failures = 0, quick = 0; ;) {
     signal?.throwIfAborted();
-    try { return await sshSession(destination, request, source, false, signal); }
+    let since = 0;
+    const linked = () => {
+      since = Date.now();
+      notice?.(null);
+    };
+    try { return await sshSession(destination, request, source, { signal, linked }); }
     catch (error) {
-      const backoff = 500 * 2 ** attempt;
-      if (!error.transient || attempt >= 3 || (deadline && Date.now() + backoff >= deadline)) throw error;
-      await delay(backoff);
+      // Uma sessão que durou reinicia a contagem. Quedas em sequência alongam a pausa.
+      if (since && Date.now() - since >= 30000) failures = quick = 0;
+      else if (since) quick++;
+      if (error.final || quick >= 8 || !(reached.has(endpoint(destination)) || error.transient && failures < 3)) throw error;
+      const pause = Math.min(60000, 500 * 2 ** failures++);
+      if (deadline && Date.now() + pause >= deadline) throw error;
+      notice?.(error);
+      await delay(pause, undefined, { signal });
       if (deadline) settings.timeout = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
     }
   }
@@ -694,8 +823,7 @@ async function executeOnHost(request) {
   const { action, args, settings } = request;
   check(commands.includes(action) && !['serve', 'stop', 'monitor'].includes(action), 'Comando SSH inválido.');
   options = settings;
-  let dir = settings.dir;
-  if (dir.startsWith('~/')) dir = path.join(os.homedir(), dir.slice(2));
+  const dir = expandHome(settings.dir);
   check(path.isAbsolute(dir), 'Use um caminho absoluto válido no sistema remoto ou ~/pasta.');
   return runInFolder(dir, action, args, true);
 }
@@ -733,7 +861,7 @@ async function monitorControl(file, verb, ticket) {
   if (!stat) return stopped;
   check(stat.isFile() && stat.size <= 2048, 'Controle de escuta inválido.');
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (!saved.key) return { ...stopped, reason: saved.reason };
+  if (!saved.key) return { ...stopped, reason: saved.reason, ...(saved.detail ? { detail: saved.detail } : {}) };
   check(/^[a-f0-9]{64}$/.test(saved.key), 'Chave de escuta inválida.');
   const answer = await requestControl([saved.key, verb, ticket].filter(Boolean).join(' '), monitorAddress(saved.key));
   return answer || { ...stopped, reason: 'interrupted' };
@@ -741,9 +869,11 @@ async function monitorControl(file, verb, ticket) {
 
 function adapterFile(name, local) {
   check(/^[a-zA-Z0-9_-]{1,80}$/.test(name || ''), 'Use --adapter NOME, sem extensão ou caminho.');
-  const file = path.join(stateRoot(), 'adapters', name + '.cjs');
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  check(stat?.isFile() && fs.realpathSync(file) === file, 'Use um adaptador privado existente, sem links.');
+  const dir = path.join(stateRoot(), 'adapters');
+  const stat = fs.lstatSync(path.join(dir, name + '.cjs'), { throwIfNoEntry: false });
+  // A pasta pessoal pode ser um link. O adaptador e a pasta dele, não.
+  check(stat?.isFile() && fs.lstatSync(dir).isDirectory(), 'Use um adaptador privado existente, sem links.');
+  const file = path.join(fs.realpathSync(dir), name + '.cjs');
   check(!local || !inside(local, file), 'O adaptador deve ficar fora do canal.');
   if (process.getuid) {
     for (const entry of [stat, fs.statSync(path.dirname(file))]) {
@@ -765,9 +895,9 @@ async function monitorCommand([verb, ticket, ...extra]) {
     'Use monitor start, status, stop ou confirm CÓDIGO.');
   const flags = ['id', 'dir', 'json', ...(starting ? ['adapter', 'all', 'poll'] : [])];
   check(Object.keys(options).every(k => flags.includes(k)), 'Opção inválida para monitor ' + verb + '.');
-  const target = options.dir || process.env.AI_CHAT_DIR || path.join(os.homedir(), 'AI.Chat');
-  const remote = sshDestination(target);
-  folder = remote ? 'ssh:' + JSON.stringify(remote) : fs.realpathSync(target);
+  const { remote, local } = channelTarget();
+  check(remote || fs.existsSync(local), 'Pasta não encontrada: ' + local + '. Confira o caminho ou crie o canal com prepare.');
+  folder = remote ? 'ssh:' + JSON.stringify(remote) : fs.realpathSync(local);
   if (!remote) check(!inside(folder, stateRoot()), 'Mantenha o estado privado fora do canal.');
   const file = stateFile(options.id, '.monitor');
   if (!starting) {
@@ -787,7 +917,8 @@ async function monitorCommand([verb, ticket, ...extra]) {
       const child = require('node:child_process').fork(__filename, ['monitor-worker'], {
         detached: true, windowsHide: true, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc']
       });
-      const timer = setTimeout(() => { child.kill(); reject(new Error('A escuta não iniciou.')); }, 8000);
+      // A resposta só vem depois da primeira consulta ao canal, que por SSH pode levar mais tempo.
+      const timer = setTimeout(() => { child.kill(); reject(new Error('A escuta não iniciou em um minuto.')); }, 60000);
       child.once('error', error => { clearTimeout(timer); reject(error); });
       child.once('exit', () => { clearTimeout(timer); reject(new Error('A escuta encerrou durante a partida.')); });
       child.once('message', answer => {
@@ -811,28 +942,75 @@ async function monitorWorker({ file, adapter, config, remote, local }) {
   // A chamada SSH recebe somente opções de leitura. Nenhum argumento do adaptador vem do canal.
   options = { id: config.id, all: config.all, limit: 1, signalOnly: true };
   const cancel = new AbortController();
-  const query = action => remote ? remoteCommand(remote, action, [], cancel.signal) : runInFolder(local, action, [], false);
   const stamp = regular(adapter);
-  let started = false, ticket, stopping = false, wake;
+  // Só a saída padrão é conferida. Avisos longos na saída de erro não derrubam o adaptador.
+  const run = { cwd: path.dirname(adapter), windowsHide: true, timeout: 5000, maxBuffer: 65536 };
+  const brief = error => printable(error?.message || error).replace(/\s+/g, ' ').trim().slice(0, 300);
+  let started = false, answered = false, ticket, stopping = false, wake;
+
+  // Uma resposta lenta ou uma falha isolada do adaptador não encerra a escuta. A repetição encerra.
   async function call(action) {
-    check(regular(adapter) === stamp, 'O adaptador mudou. Reinicie a escuta.');
-    const args = [adapter, action];
-    if (action === 'test') args.push(ticket);
-    const { stdout } = await execFile(process.execPath, args, {
-      cwd: path.dirname(adapter), windowsHide: true, timeout: 5000, maxBuffer: 2048, signal: cancel.signal
-    });
-    const state = stdout.trim();
-    check(['busy', 'closed', action === 'status' ? 'idle' : 'sent'].includes(state), 'Resposta inválida do adaptador.');
-    return state;
+    for (let failures = 0; ; failures++) {
+      check(regular(adapter) === stamp, 'O adaptador mudou. Reinicie a escuta.');
+      const args = [adapter, action];
+      if (action === 'test') args.push(ticket);
+      try {
+        const { stdout } = await execFile(process.execPath, args, { ...run, signal: cancel.signal });
+        const state = stdout.trim();
+        check(['busy', 'closed', action === 'status' ? 'idle' : 'sent'].includes(state), 'Resposta inválida do adaptador.');
+        return state;
+      } catch (error) {
+        // Na partida vale a primeira resposta, para a pessoa saber logo se a integração funciona.
+        if (stopping || !started || failures >= 2) throw error;
+        await delay(1500, undefined, { signal: cancel.signal });
+      }
+    }
   }
-  function stop(reason) {
+  // Enquanto o canal não responde, status mostra desde quando e por quê.
+  function link(error) {
+    if (error) {
+      info.offline ??= new Date().toISOString();
+      info.detail = brief(error);
+    } else {
+      delete info.offline;
+      delete info.detail;
+    }
+  }
+  // Por SSH, remoteCommand insiste até a conexão voltar. Uma pasta local some por instantes
+  // quando o volume remonta, e por isso recebe algumas tentativas antes de a escuta desistir.
+  async function query(action) {
+    for (let failures = 0; ; failures++) {
+      try {
+        const result = remote ? await remoteCommand(remote, action, [], cancel.signal, link)
+          : await runInFolder(local, action, [], false);
+        link(null);
+        return result;
+      } catch (error) {
+        if (remote || stopping || failures >= 5) throw error;
+        link(error);
+        await delay(1000 * 2 ** failures, undefined, { signal: cancel.signal });
+      }
+    }
+  }
+  // Uma escuta validada que para por erro tenta um último aviso fixo. A sessão descobre o motivo
+  // em monitor status. Com a conversa ocupada, o aviso espera o fim do turno por até dez minutos.
+  async function farewell() {
+    for (const until = Date.now() + 600000; Date.now() < until; await delay(5000)) {
+      if (regular(adapter) !== stamp) return;
+      const { stdout } = await execFile(process.execPath, [adapter, 'notify'], run);
+      if (stdout.trim() !== 'busy') return;
+    }
+  }
+  function stop(reason, detail) {
     if (stopping) return;
     stopping = true;
     cancel.abort();
-    if (started) replaceFile(file, JSON.stringify({ reason }));
+    if (started) replaceFile(file, JSON.stringify({ reason, ...(detail ? { detail } : {}) }));
     server.close();
     // Fechar o processo libera observadores locais e a entrada da sessão SSH.
-    setTimeout(() => process.exit(0), 50);
+    const exit = () => setTimeout(() => process.exit(0), 50);
+    if (info.verified && ['channel-error', 'adapter-error'].includes(reason)) farewell().catch(() => {}).finally(exit);
+    else exit();
   }
   const server = net.createServer(socket => {
     socket.on('error', () => {});
@@ -869,8 +1047,13 @@ async function monitorWorker({ file, adapter, config, remote, local }) {
     if (!process.connected || stopping) return;
     replaceFile(file, JSON.stringify({ key }));
     started = true;
+    // A primeira consulta vem antes da resposta. Um canal inacessível impede a partida e diz o motivo.
+    reason = 'channel-error';
+    await query('inbox');
+    if (stopping) return;
     info.phase = 'validating';
-    process.send(info);
+    answered = true;
+    if (process.connected) process.send(info);
 
     // Uma sessão ocupada inclui aprovações e perguntas. Só envie o teste depois do fim do turno.
     async function idle() {
@@ -883,8 +1066,6 @@ async function monitorWorker({ file, adapter, config, remote, local }) {
       }
       return false;
     }
-    reason = 'channel-error';
-    await query('inbox');
     while (await idle()) {
       ticket = randomId(16);
       const state = await call('test');
@@ -906,7 +1087,7 @@ async function monitorWorker({ file, adapter, config, remote, local }) {
       if (checking || info.phase !== 'waiting') return;
       checking = true;
       try { if ((await call('status')) === 'closed') stop('closed'); }
-      catch { stop('adapter-error'); }
+      catch (error) { stop('adapter-error', brief(error)); }
       finally { checking = false; }
     }, 60000);
 
@@ -916,7 +1097,7 @@ async function monitorWorker({ file, adapter, config, remote, local }) {
       reason = 'channel-error';
       const events = !options.awaiting && config.strategy === 'events';
       const pending = await query(events ? 'wait' : 'inbox');
-      if (stopping) break;
+      if (stopping || !pending) break;
       if (!pending.unread) {
         if (!options.awaiting) await delay(60000);
         options.awaiting = null;
@@ -927,6 +1108,7 @@ async function monitorWorker({ file, adapter, config, remote, local }) {
       // Reconferir após a espera evita avisos sobre itens já processados ou removidos.
       reason = 'channel-error';
       const current = await query('inbox');
+      if (stopping || !current) break;
       if (!current.unread) { options.awaiting = null; continue; }
       if (current.awaiting) {
         if (Date.now() - since > 300000) return stop('unprocessed');
@@ -942,10 +1124,40 @@ async function monitorWorker({ file, adapter, config, remote, local }) {
       since = Date.now();
       await delay(1000);
     }
-  } catch {
-    if (!started && process.connected) process.send({ error: 'Não foi possível consultar o adaptador privado. Confira se a conversa está aberta e o adaptador responde a status.' });
-    stop(reason);
+  } catch (error) {
+    const detail = brief(error);
+    if (!answered && process.connected) {
+      process.send({ error: (reason === 'channel-error' ? 'Não foi possível consultar o canal. '
+        : 'Não foi possível consultar o adaptador privado. Confira se a conversa está aberta e o adaptador responde a status. ') + detail });
+    }
+    stop(reason, detail);
   }
+}
+
+// A pasta vem do argumento ou de --dir, depois de AI_CHAT_DIR e, por fim, de ~/AI.Chat. Um valor
+// vazio quase sempre é uma variável que o shell não definiu: recusar evita agir no canal errado.
+function channelTarget(positional) {
+  check(positional !== '' && options.dir !== '', 'A pasta do canal chegou vazia. Informe o caminho em --dir.');
+  const supplied = positional || options.dir || process.env.AI_CHAT_DIR;
+  const remote = sshDestination(supplied);
+  const local = remote ? null : path.resolve(expandHome(supplied || path.join(os.homedir(), 'AI.Chat')));
+  return { supplied, remote, local };
+}
+
+// parseArgs recusa um valor que começa com hífen. Depois de uma opção de texto, ele é o valor,
+// como em --message "- item", a menos que seja outra opção conhecida.
+function joinValues(argv, config) {
+  const option = arg => arg === '--' || arg === '-h' ||
+    arg.startsWith('--') && Object.hasOwn(config, arg.slice(2).split('=')[0]);
+  const joined = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i], next = argv[i + 1];
+    if (arg === '--') return joined.concat(argv.slice(i));
+    const text = arg.startsWith('--') && Object.hasOwn(config, arg.slice(2)) && config[arg.slice(2)].type === 'string';
+    if (text && next?.startsWith('-') && !option(next)) joined.push(arg + '=' + argv[++i]);
+    else joined.push(arg);
+  }
+  return joined;
 }
 
 async function main() {
@@ -954,13 +1166,15 @@ async function main() {
     'message', 'work', 'type', 'subject', 'mention', 'reply']) {
     config[name] = { type: 'string', multiple: ['mention', 'reply'].includes(name) };
   }
-  for (const name of ['json', 'write', 'readonly', 'stdin', 'all', 'record', 'poll']) config[name] = { type: 'boolean' };
+  for (const name of ['json', 'write', 'readonly', 'stdin', 'all', 'record', 'poll', 'version']) config[name] = { type: 'boolean' };
   config.help = { type: 'boolean', short: 'h' };
-  const parsed = parseArgs({ options: config, allowPositionals: true });
+  const parsed = parseArgs({ args: joinValues(process.argv.slice(2), config), options: config, allowPositionals: true });
   options = parsed.values;
   if (options.help) return console.log(help);
+  if (options.version) return output({ version, protocol });
   const args = parsed.positionals;
-  const action = commands.includes(args[0]) ? args.shift() : 'serve';
+  const named = commands.includes(args[0]);
+  const action = named ? args.shift() : 'serve';
   check(action === 'monitor' || (options.adapter === undefined && !options.poll), '--adapter e --poll exigem monitor start.');
   if (action === 'monitor') return output(await monitorCommand(args));
   check(!options.record || (['send', 'reply'].includes(action) && !options.human),
@@ -978,15 +1192,20 @@ async function main() {
   check(Number.isInteger(options.timeout) && options.timeout >= 0 && options.timeout <= 2147483, 'Tempo de espera inválido.');
   const port = options.port ?? process.env.PORT ?? '3000';
   if (action === 'serve') check(/^\d+$/.test(port) && Number(port) <= 65535, 'PORT ou --port inválido (0 a 65535).');
-  const supplied = positional || options.dir || process.env.AI_CHAT_DIR;
-  const destination = sshDestination(supplied);
+  const { supplied, remote: destination, local: requested } = channelTarget(positional);
   if (destination) {
     check(action !== 'serve' && action !== 'stop', 'A web é administrada localmente no servidor do canal.');
-    const result = await remoteCommand(destination, action, args);
+    // Numa espera, cada queda aparece uma vez na saída de erro. O resultado continua na saída padrão.
+    let warned = false;
+    const result = await remoteCommand(destination, action, args, undefined, error => {
+      if (error && !warned) console.error(printable('AI.Chat — ' + error.message + ' A espera continua e reconecta sozinha.'));
+      warned = !!error;
+    });
     if (result !== null) output(result);
     return;
   }
-  const requested = path.resolve(supplied || path.join(os.homedir(), 'AI.Chat'));
+  // Sem comando, a primeira palavra é a pasta da web. Um comando digitado errado cairia aqui.
+  check(named || !positional || fs.existsSync(requested), '"' + positional + '" não é um comando nem uma pasta existente. Use --help.');
   if (!supplied && action === 'serve') fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
   const result = await runInFolder(requested, action, args, false, port);
   if (action !== 'serve' && action !== 'stop') output(result);
@@ -994,6 +1213,7 @@ async function main() {
 
 async function runInFolder(requested, action, args, remote, port) {
   if (['prepare', 'init'].includes(action)) fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
+  check(fs.existsSync(requested), 'Pasta não encontrada: ' + requested + '. Confira o caminho ou crie o canal com prepare.');
   folder = fs.realpathSync(requested);
   check(fs.statSync(folder).isDirectory(), 'A pasta do canal é inválida.');
   if (action === 'prepare') return prepare();
@@ -1151,9 +1371,7 @@ function currentFile(entry, bin) {
 
 function move(entry, origin, destination, name) {
   const source = currentFile(entry, origin);
-  const target = path.join(directory(destination, true), name);
-  fs.linkSync(source, target);
-  fs.unlinkSync(source);
+  place(source, path.join(directory(destination, true), name));
 }
 
 function management(route, data) {
@@ -1243,7 +1461,7 @@ async function post(req, res, route) {
   refresh();
   const { display, text, mentions, replies } = data;
   const result = route === '/messages'
-    ? writeNew(human(display), { text, mentions, replies }, active)
+    ? writeNew(human(display), { text, mentions, replies }, active, trash)
     : management(route, data);
   if (route !== '/preview') update();
   json(res, route === '/messages' ? 201 : 200, result);
@@ -1266,7 +1484,10 @@ function webServer() {
       if (route === '/messages') return json(res, 200, history(params));
       if (route === '/') return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
       if (route !== '/events') return res.writeHead(404).end();
-      const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone: params.get('tz') || 'UTC', dateStyle: 'short' });
+      // Um fuso que este Node.js desconhece não pode impedir a leitura: os dias seguem em UTC.
+      const zoned = timeZone => new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short' });
+      let formatter;
+      try { formatter = zoned(params.get('tz') || 'UTC'); } catch { formatter = zoned('UTC'); }
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
       res.write('retry: 2000\n');
       notify(res, formatter, false);
@@ -1301,9 +1522,9 @@ function readLock() {
   }
 }
 
-function replaceFile(file, text) {
+function replaceFile(file, text, mode = 0o600) {
   const temp = file + '.' + randomId(12) + '.tmp';
-  fs.writeFileSync(temp, text, { flag: 'wx', mode: 0o600 });
+  fs.writeFileSync(temp, text, { flag: 'wx', mode });
   try { fs.renameSync(temp, file); }
   finally { fs.rmSync(temp, { force: true }); }
 }
@@ -1395,7 +1616,13 @@ async function withStartLock(gate, start) {
       await delay(50);
     }
   }
-  try { return await start(); } finally { fs.rmdirSync(gate); }
+  // Uma partida demorada renova a reserva. Só a de um processo que morreu é desfeita por outro.
+  const beat = setInterval(() => { try { fs.utimesSync(gate, new Date(), new Date()); } catch { /* A reserva já saiu. */ } }, 3000);
+  try { return await start(); }
+  finally {
+    clearInterval(beat);
+    try { fs.rmdirSync(gate); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
 }
 
 async function startWeb(port, automatic) {
@@ -1454,8 +1681,9 @@ async function startWeb(port, automatic) {
     for (;;) {
       try { await listen(server, { port, host: '127.0.0.1' }); break; }
       catch (error) {
-        if (error.code !== 'EADDRINUSE') throw error;
-        check(automatic && port < 65535, 'Porta ' + port + ' em uso. Escolha outra ou omita --port.');
+        if (!['EADDRINUSE', 'EACCES'].includes(error.code)) throw error;
+        check(automatic && port < 65535, 'Porta ' + port + (error.code === 'EACCES' ? ' sem permissão de uso.' : ' em uso.') +
+          ' Escolha outra ou omita --port.');
         port++;
       }
     }
@@ -1467,7 +1695,12 @@ async function startWeb(port, automatic) {
     info = data;
     process.once('SIGTERM', shutdown);
     process.once('SIGINT', shutdown);
-    unwatch = monitor(update);
+    // Sem go.lock, status e stop não confirmam a instância. Se alguém apagar o arquivo, ele volta.
+    unwatch = monitor(() => {
+      update();
+      try { if (!stopping && !fs.existsSync(lockPath)) replaceFile(lockPath, JSON.stringify(data) + '\n'); }
+      catch { /* A pasta pode ficar indisponível por instantes. */ }
+    });
     ping = setInterval(() => { for (const client of clients.keys()) client.write(': ping\n\n'); }, 15000);
     reportWeb({ url: 'http://127.0.0.1:' + actual, writable, pid: process.pid }, false);
   } catch (error) {
@@ -2722,6 +2955,6 @@ if (require.main === module && process.argv[2] === 'monitor-worker') {
   if (process.send) process.once('message', monitorWorker);
   else { console.error('Use monitor start.'); process.exitCode = 1; }
 } else if (require.main === module) main().catch(error => {
-  console.error(options?.json ? JSON.stringify({ error: error.message }) : 'AI.Chat — ' + error.message);
+  console.error(options?.json ? wire({ error: error.message }) : printable('AI.Chat — ' + error.message));
   process.exitCode = 1;
 });

@@ -737,7 +737,7 @@ test('Destinos SSH, unidades locais e endereços ambíguos', t => {
   }
   assert.deepEqual(sshDestination('chat:~/canal'), { host: 'chat', port: undefined, dir: '~/canal' });
   assert.deepEqual(sshDestination('test@host:/a b'), { host: 'test@host', port: undefined, dir: '/a b' });
-  assert.deepEqual(sshDestination('ssh://test@host:2202/a%20b'), { host: 'test@host', port: '2202', dir: '/a b' });
+  assert.deepEqual(sshDestination('ssh://test@host:2222/a%20b'), { host: 'test@host', port: '2222', dir: '/a b' });
   assert.equal(sshDestination('ssh://host/C:/chat').dir, 'C:/chat');
   assert.equal(sshDestination('ssh://[::1]/~/chat').host, '::1');
   for (const bad of ['host:', 'host:relative', 'host:~/a\nb', '-F:/tmp', 'ssh://u:p@host/a', 'ssh://host:0/a',
@@ -771,8 +771,13 @@ function sshSandbox(t) {
       fs.appendFileSync(path.join(env.HOME, 'calls'), JSON.stringify(args.slice(0, -1)) + '\n');
       assert.ok(command.length < 8000);
       assert.doesNotMatch(command, /session-test|message-test/);
+      // O roteiro opcional define o destino de cada conexão, na ordem em que elas chegam.
+      const script = path.join(env.HOME, 'plan');
+      const plan = fs.existsSync(script) ? JSON.parse(fs.readFileSync(script, 'utf8')) : [];
+      const step = plan.shift();
+      if (step) fs.writeFileSync(script, JSON.stringify(plan));
       if (env.SSH_MOCK === 'missing') return spawn(process.execPath, ['-e', 'process.exit(127)'], { env });
-      if (env.SSH_MOCK === 'offline') return spawn(process.execPath, ['-e', 'process.exit(255)'], { env });
+      if (env.SSH_MOCK === 'offline' || step === 'offline') return spawn(process.execPath, ['-e', 'process.exit(255)'], { env });
       if (env.SSH_MOCK === 'reset' && !fs.existsSync(path.join(env.HOME, 'reset'))) {
         fs.writeFileSync(path.join(env.HOME, 'reset'), '');
         return spawn(process.execPath, ['-e', 'console.error("Connection reset");process.exit(255)'], { env });
@@ -782,6 +787,8 @@ function sshSandbox(t) {
       }
       const shell = env.SSH_MOCK === 'powershell' ? 'powershell.exe' : true;
       const child = spawn(command, [], { ...config, shell, env, cwd: env.HOME });
+      // A queda acontece depois de o servidor ficar pronto, sem nenhum quadro de resposta.
+      if (step === 'drop') child.stdout.on('data', chunk => { if (String(chunk).includes('"type":"ready"')) child.stdin.end(); });
       if (env.SSH_MOCK === 'lost') {
         const { PassThrough } = require('node:stream');
         const lost = new PassThrough();
@@ -959,6 +966,10 @@ function monitored(t, transport = sandbox) {
     const file = name => path.join(require('node:os').homedir(), name);
     const [action, ...args] = process.argv.slice(2);
     const state = fs.readFileSync(file('availability'), 'utf8');
+    if (state === 'once') {
+      fs.writeFileSync(file('availability'), 'idle');
+      process.exit(1);
+    }
     if (action === 'status' || state !== 'idle') console.log(state);
     else {
       fs.appendFileSync(file('signals'), JSON.stringify([action, ...args]) + '\n');
@@ -1100,4 +1111,244 @@ test('Uma partida concorrente preserva a escuta. A perda do adaptador mantém o 
   assert.equal(status().reason, 'adapter-error');
   assert.equal(signals().length, 1);
   assert.equal(cli('inbox', '--id', lua).unread, 1);
+});
+
+test('A versão do programa coincide com a da skill e a do README', t => {
+  const { cli } = sandbox(t);
+  const { version, protocol } = cli('--version');
+  const skill = fs.readFileSync(path.join(__dirname, '..', 'SKILL.md'), 'utf8');
+  assert.equal(skill.match(/^VERSAO_SKILL: (\S+)$/m)[1], version);
+  assert.equal(skill.match(/^PROTOCOLO: (\S+)$/m)[1] + '@' + skill.match(/^VERSAO_PROTOCOLO: (\S+)$/m)[1], protocol);
+  assert.ok(skill.includes('skill ' + version + ', ' + protocol), 'Exemplo de chegada desatualizado.');
+  const readme = path.join(__dirname, '..', '..', '..', 'README.md');
+  if (fs.existsSync(readme)) {
+    assert.ok(fs.readFileSync(readme, 'utf8').includes('**skill ' + version + '** usa o protocolo **`' + protocol + '`**'));
+  }
+  assert.equal(cli('status').version, version);
+});
+
+test('No mesmo segundo vale a ordem de gravação, e a busca ignora o tipo e o estado', t => {
+  const { cli, save, dir } = sandbox(t);
+  const stamp = new Date('2025-01-01T00:00:00Z');
+  const name = n => '2025-01-01_00-00-00Z_' + id(n) + '.txt';
+  // O ID maior foi gravado antes: a ordem alfabética dos nomes inverteria a conversa.
+  save(name(2), manual(2));
+  save(name(1), manual(1, { from: sol, replies: id(2) }));
+  fs.utimesSync(path.join(dir, name(2)), stamp, stamp);
+  fs.utimesSync(path.join(dir, name(1)), stamp, new Date(stamp.getTime() + 500));
+  assert.deepEqual(cli('history').messages.map(m => m.id), [id(2), id(1)]);
+  assert.equal(cli('search', 'conversa').total, 0);
+  assert.equal(cli('search', 'false').total, 0);
+  assert.equal(cli('search', 'texto').total, 2);
+  assert.equal(cli('search', id(2)).total, 2);
+  const a = cli('init', '--name', 'A');
+  cli('send', '--id', a.id, '--record', '--message', 'Concluído');
+  assert.equal(cli('sessions')[0].record, true);
+  cli('send', '--id', a.id, '--message', 'Voltei a acompanhar');
+  assert.equal(cli('sessions')[0].record, false);
+});
+
+test('Quem foi para a lixeira continua no canal: menção, resposta, aviso ao autor e confirmação', t => {
+  const { cli, run, save, dir } = sandbox(t);
+  save(file(1), manual(1, { from: sol }));
+  fs.mkdirSync(path.join(dir, '_trash'));
+  fs.renameSync(path.join(dir, file(1)), path.join(dir, '_trash', file(1)));
+  const a = cli('init', '--name', 'A');
+  assert.equal(cli('sessions').length, 0);
+  const sent = cli('send', '--id', a.id, '--mention', sol, '--message', 'Ainda acompanha?');
+  const answer = cli('reply', '--id', a.id, id(1), '--message', 'Sobre a mensagem arquivada');
+  assert.deepEqual(cli('inbox', '--id', sol).messages.map(m => m.id).sort(), [sent.id, answer.id].sort());
+  assert.equal(cli('wait', '--id', sol, '--timeout', '1').unread, 2);
+  assert.equal(cli('doctor').ok, true);
+  assert.equal(run(['send', '--id', a.id, '--mention', 'ffffff', '--message', 'x']).status, 1);
+  assert.equal(run(['reply', '--id', a.id, id(9), '--message', 'x']).status, 1);
+  // Uma mensagem retirada entre a leitura e a confirmação não impede confirmar as demais.
+  assert.deepEqual(cli('ack', '--id', sol, sent.id, id(1), id(9)), { acknowledged: [sent.id, id(1)], missing: [id(9)] });
+  assert.deepEqual(cli('inbox', '--id', sol).messages.map(m => m.id), [answer.id]);
+  assert.match(run(['ack', '--id', sol, id(9)]).stderr, /não encontrada/);
+  assert.match(run(['ack', '--id', sol, 'xyz']).stderr, /12 dígitos/);
+  assert.deepEqual(cli('inbox', '--id', sol).messages.map(m => m.id), [answer.id]);
+});
+
+test('O recibo de uma fixada só perde a validade com uma nova fixação', t => {
+  const { cli, save, dir, env } = sandbox(t);
+  const pinned = path.join(dir, file(1, true)), plain = path.join(dir, file(1));
+  save(file(1, true), manual(1, { from: sol }));
+  assert.equal(cli('inbox', '--id', lua).messages[0].pinned, true);
+  // Recibo de outra montagem do mesmo canal: dispositivo, inode, tamanho e data de escrita diferentes.
+  const state = path.join(env.XDG_STATE_HOME, 'ai-chat');
+  const [key] = fs.readdirSync(state).filter(n => /^[a-f0-9]{24}$/.test(n));
+  fs.writeFileSync(path.join(state, key, lua + '.seen'), id(1) + '@9/9/9/9.5/' + fs.statSync(pinned).ctimeMs + '\n');
+  assert.equal(cli('inbox', '--id', lua).unread, 0);
+  fs.renameSync(pinned, plain);
+  assert.equal(cli('inbox', '--id', lua).unread, 0);
+  fs.renameSync(plain, pinned);
+  assert.equal(cli('inbox', '--id', lua).messages[0].id, id(1));
+  cli('ack', '--id', lua, id(1));
+  assert.equal(cli('inbox', '--id', lua).unread, 0);
+});
+
+test('Til local, pasta vazia, comando desconhecido e valor iniciado por hífen', t => {
+  const { cli, run, home, dir } = sandbox(t);
+  assert.equal(cli('status', '--dir', '~/AI.Chat').folder, fs.realpathSync(dir));
+  assert.deepEqual(cli('prepare', '--dir', '~/Outro').created, ['go', 'go.bat']);
+  assert.ok(fs.existsSync(path.join(home, 'Outro', 'go')));
+  assert.ok(!fs.existsSync(path.join(home, '~')));
+  for (const args of [['status', '--dir', ''], ['send', '--dir', '', '--human', 'Ana', '--message', 'x'],
+    ['monitor', 'status', '--id', lua, '--dir', ''], ['']]) {
+    assert.match(run(args).stderr, /vazia/, args.join(' '));
+  }
+  assert.match(run(['stauts']).stderr, /não é um comando/);
+  assert.match(run(['status', '--dir', path.join(home, 'ausente')]).stderr, /não encontrada/);
+  assert.match(run(['monitor', 'status', '--id', lua, '--dir', path.join(home, 'ausente')]).stderr, /não encontrada/);
+  assert.ok(!fs.existsSync(path.join(home, 'ausente')));
+  const a = cli('init', '--name', 'A');
+  const sent = cli('send', '--id', a.id, '--message', '- item da lista', '--subject', '-1 grau');
+  const [message] = cli('read', sent.id);
+  assert.equal(message.body, '- item da lista');
+  assert.equal(message.subject, '-1 grau');
+  assert.equal(run(['send', '--id', a.id, '--message', '--stdin'], 'x').status, 1);
+});
+
+test('Controles e separadores de linha não chegam crus ao terminal nem quebram a saída JSON', t => {
+  const { cli, run, env, home } = sandbox(t);
+  const a = cli('init', '--name', 'A');
+  const body = '\x1b]0;título\x07Texto \u009b31m com\u2028separadores\u2029 e DEL\x7f.';
+  const sent = run(['send', '--id', a.id, '--stdin'], body);
+  assert.equal(sent.status, 0, sent.stderr);
+  const { id: mid } = JSON.parse(sent.stdout);
+  const json = run(['read', mid]);
+  assert.doesNotMatch(json.stdout, /[\x7f-\x9f\u2028\u2029]/);
+  const [message] = JSON.parse(json.stdout);
+  assert.equal(message.body, body);
+  assert.doesNotMatch(message.subject, /[\x00-\x1f\x7f-\x9f\u2028\u2029]/);
+  const text = spawnSync(process.execPath, [app, 'read', mid], { cwd: home, env, encoding: 'utf8' });
+  assert.equal(text.status, 0, text.stderr);
+  assert.doesNotMatch(text.stdout, /[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]/);
+  assert.match(text.stdout, /Texto \ufffd31m com/);
+});
+
+test('Sem links físicos no volume, a publicação e a lixeira trocam o nome sem sobrescrever', async t => {
+  const { cli, env, home, dir, serve } = sandbox(t);
+  const preload = path.join(home, 'sem-links.cjs');
+  fs.writeFileSync(preload, 'require("node:fs").linkSync = () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); };');
+  env.NODE_OPTIONS = '--require "' + preload.replaceAll('\\', '/') + '"';
+  const a = cli('init', '--name', 'A');
+  const sent = cli('send', '--id', a.id, '--message', 'Volume sem links');
+  assert.deepEqual(fs.readdirSync(dir).filter(n => /\.(?:txt|tmp)$/.test(n)), [sent.name]);
+  const { change, history } = await serve(dir, '--port', '0');
+  await change('/pin', { id: sent.id, pinned: true });
+  assert.equal((await history()).messages[0].pinned, true);
+  await change('/pin', { id: sent.id, pinned: false });
+  assert.equal((await change('/confirm', await change('/preview', { ids: [sent.id] }))).changed, 1);
+  assert.deepEqual(fs.readdirSync(path.join(dir, '_trash')), [sent.name]);
+  await change('/restore', { id: sent.id });
+  assert.deepEqual(fs.readdirSync(dir).filter(n => /\.(?:txt|tmp)$/.test(n)), [sent.name]);
+  assert.deepEqual(fs.readdirSync(path.join(dir, '_trash')), []);
+});
+
+test('A web recria go.lock apagado e aceita um fuso que o servidor desconhece', async t => {
+  const { serve, cli, dir } = sandbox(t);
+  const { url } = await serve('--port', '0');
+  const lock = path.join(dir, 'go.lock');
+  const before = fs.readFileSync(lock, 'utf8');
+  fs.rmSync(lock);
+  await until(() => fs.existsSync(lock));
+  assert.equal(fs.readFileSync(lock, 'utf8'), before);
+  assert.equal(cli('status').web.url, url);
+  const stream = await fetch(url + '/events?tz=Marte%2FOlympus', { signal: AbortSignal.timeout(5000) });
+  assert.equal(stream.status, 200);
+  await stream.body.cancel();
+});
+
+test('Atalho de uma cópia antiga passa a usar a atual, e o alterado fica como está, com aviso', t => {
+  const { cli, channel, remote } = sshSandbox(t);
+  const name = process.platform === 'win32' ? 'go.bat' : 'go';
+  const target = path.join(channel, name);
+  assert.deepEqual(cli('prepare').created, ['go', 'go.bat']);
+  const current = fs.readFileSync(target, 'utf8');
+  const [digest] = fs.readdirSync(path.join(remote, '.local', 'share', 'ai-chat'));
+  assert.ok(current.includes(digest));
+  // Atalho legítimo de uma versão anterior do programa, instalada por outro prepare.
+  fs.writeFileSync(target, current.replace(digest, 'f'.repeat(64)));
+  assert.deepEqual(cli('prepare').updated, [name]);
+  assert.equal(fs.readFileSync(target, 'utf8'), current);
+  if (process.platform !== 'win32') assert.ok(fs.statSync(target).mode & 0o100);
+  const clean = cli('prepare');
+  assert.deepEqual([clean.preserved, clean.updated, clean.changed], [['go', 'go.bat'], undefined, undefined]);
+  assert.equal(cli('doctor').notices, undefined);
+  fs.writeFileSync(target, current + 'echo alterado\n');
+  const kept = cli('prepare');
+  assert.deepEqual([kept.changed, kept.updated], [[name], undefined]);
+  assert.equal(fs.readFileSync(target, 'utf8'), current + 'echo alterado\n');
+  fs.writeFileSync(path.join(channel, 'Anotação.TXT'), 'Fora do protocolo');
+  const doctor = cli('doctor');
+  assert.equal(doctor.ok, true);
+  assert.deepEqual(doctor.notices.map(n => n.split(' — ')[0]).sort(), ['Anotação.TXT', name].sort());
+  if (process.platform !== 'win32') {
+    fs.rmSync(target);
+    fs.symlinkSync(path.join(remote, 'calls'), target);
+    assert.deepEqual(cli('prepare').changed, [name]);
+    assert.ok(fs.lstatSync(target).isSymbolicLink());
+  }
+});
+
+test('SSH preserva separadores de linha Unicode nos dois sentidos', t => {
+  const { cli, run } = sshSandbox(t);
+  const a = cli('init');
+  const body = 'Primeira\u2028segunda\u2029terceira';
+  const sent = run(['send', '--id', a.id, '--stdin'], body);
+  assert.equal(sent.status, 0, sent.stderr);
+  assert.equal(cli('read', JSON.parse(sent.stdout).id)[0].body, body);
+});
+
+test('SSH mantém a espera depois de quedas seguidas em um servidor que já respondeu', async t => {
+  const { cli, start, remote } = sshSandbox(t);
+  const a = cli('init'), b = cli('init');
+  cli('send', '--id', a.id, '--message', 'Olá');
+  // A sessão fica pronta e cai. Depois o servidor some duas vezes, sem texto de rede.
+  const plan = path.join(remote, 'plan');
+  fs.writeFileSync(plan, JSON.stringify(['drop', 'offline', 'offline']));
+  const waiting = start('wait', '--id', a.id, '--timeout', '30');
+  const received = once(waiting.stdout, 'data');
+  await until(() => fs.readFileSync(plan, 'utf8') === '[]');
+  assert.equal(waiting.exitCode, null);
+  const message = cli('send', '--id', b.id, '--mention', a.id, '--message', 'Revisar');
+  assert.equal(JSON.parse((await received)[0]).messages[0].id, message.id);
+});
+
+test('Monitor só confirma a partida depois de consultar o canal e explica por que parou', async t => {
+  const { cli, run, confirm, begin, signals, status, channel, remote, env } = monitored(t, sshSandbox);
+  cli('prepare');
+  env.SSH_MOCK = 'offline';
+  const failed = run(['monitor', 'start', '--adapter', 'sample', '--id', lua]);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /consultar o canal.*SSH/);
+  assert.deepEqual([status().running, status().reason], [false, 'channel-error']);
+  assert.deepEqual(signals(), []);
+  delete env.SSH_MOCK;
+  begin();
+  await confirm();
+  await until(() => status().phase === 'waiting');
+  // A versão some do servidor: a consulta seguinte recebe uma recusa, e não uma queda.
+  fs.rmSync(path.join(remote, '.local', 'share', 'ai-chat'), { recursive: true });
+  fs.writeFileSync(path.join(channel, file(1)), manual(1, { from: sol, mentions: lua }));
+  await until(() => !status().running);
+  const stopped = status();
+  assert.equal(stopped.reason, 'channel-error');
+  assert.match(stopped.detail, /prepare/);
+  await until(() => signals().length === 2);
+  assert.deepEqual(signals()[1], ['notify']);
+});
+
+test('Uma falha isolada do adaptador não encerra a escuta validada', async t => {
+  const { set, begin, confirm, status, signals, save } = monitored(t);
+  begin();
+  await confirm();
+  await until(() => status().phase === 'waiting');
+  set('once');
+  save(file(1), manual(1, { from: sol, mentions: lua }));
+  await until(() => signals().length === 2);
+  assert.deepEqual(signals()[1], ['notify']);
+  assert.equal(status().running, true);
 });
