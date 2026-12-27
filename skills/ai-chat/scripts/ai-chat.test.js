@@ -208,7 +208,7 @@ async function browse(server, { local = {}, tab = {}, light = false, touch = fal
   const html = await (await server.get('/')).text();
   const scripts = [...html.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)].map(match => match[1]);
   const labels = new Map(), nodes = new Map(), timers = new Map(), media = {}, heard = {};
-  let events, active = null, busy = 0, last = null, reloads = 0, ticket = 0, copied = null, summary = null;
+  let events, active = null, busy = 0, last = null, reloads = 0, ticket = 0, copied = null, summary = null, moved = 0;
   class El {
     constructor(tag) {
       Object.assign(this, { tag, kids: [], parent: null, dataset: {}, attrs: {}, className: '', value: '', hidden: false,
@@ -232,6 +232,7 @@ async function browse(server, { local = {}, tab = {}, light = false, touch = fal
     set textContent(text) { this.replaceChildren(String(text)); }
     insertBefore(kid, before) {
       if (kid instanceof El) {
+        if (kid.parent) moved++;
         kid.remove();
         kid.parent = this;
       }
@@ -257,6 +258,8 @@ async function browse(server, { local = {}, tab = {}, light = false, touch = fal
       if (key === 'aria-label') labels.set(String(value), this);
     }
     getAttribute(key) { return this.attrs[key] ?? null; }
+    removeAttribute(key) { delete this.attrs[key]; }
+    addEventListener() {}
     getBoundingClientRect() { return { top: 0, bottom: 0 }; }
     focus() { active = this; }
     blur() { if (active === this) active = null; }
@@ -380,6 +383,9 @@ async function browse(server, { local = {}, tab = {}, light = false, touch = fal
   return {
     $, labels, document, media, event, until, idle, card, feed, storage: { local, tab },
     get reloads() { return reloads; },
+    // Quantos elementos já presos à página foram tirados do lugar e postos de novo.
+    get moved() { return moved; },
+    settle() { moved = 0; },
     // O último resumo do canal que a página recebeu.
     get summary() { return summary; },
     get copied() { return copied; },
@@ -577,6 +583,9 @@ test('O arroba continua no texto e a lista de menção só acrescenta quem foi e
   input.value = '';
   page.type(input, '@');
   assert.deepEqual(offered(), ['Sol', 'Lua']);
+  assert.equal(input.getAttribute('role'), 'combobox');
+  assert.equal(input.getAttribute('aria-activedescendant'), list.children[0].id);
+  assert.equal(page.key(input, 'Tab'), false);
   page.type(input, 'lu');
   assert.deepEqual(offered(), ['Lua']);
   assert.ok(page.key(input, 'Enter'));
@@ -591,6 +600,7 @@ test('O arroba continua no texto e a lista de menção só acrescenta quem foi e
   assert.ok(page.key(input, 'Escape'));
   page.type(input, 'o');
   assert.deepEqual(offered(), []);
+  assert.equal(input.getAttribute('role'), null);
   assert.equal(input.value, 'veja @so');
   const { id: sent } = await page.submit();
   const [message] = cli('read', sent);
@@ -707,6 +717,55 @@ test('A seleção da lixeira acompanha a busca, e a confirmação atinge só o q
   assert.deepEqual(names(), [file(1), file(3), file(4), '_trash'].sort());
 });
 
+test('Trocar de lista desmarca a lixeira à vista, e uma mensagem nova não tira os cartões do lugar', async t => {
+  const { save, serve } = sandbox(t);
+  for (let n = 1; n <= 100; n++) save(file(n), manual(n));
+  const server = await serve('--write');
+  await server.change('/confirm', await server.change('/preview', { ids: [id(1), id(2), id(3)] }));
+  const page = await browse(server, { local: { 'ai-chat.name': 'Ana' } });
+  const { $, labels } = page;
+  await page.until(() => $('#trashCount').textContent === '3');
+  $('#trash').click();
+  await page.idle();
+  const picks = () => [1, 2, 3].map(n => labels.get('Selecionar mensagem ' + id(n)).checked);
+  labels.get('Selecionar mensagem ' + id(1)).click();
+  labels.get('Selecionar mensagem ' + id(3)).click();
+  // Dentro da lixeira a seleção fica. Ao sair e voltar, some da contagem e das caixas.
+  $('#trash').click();
+  await page.idle();
+  assert.equal($('#selection').textContent, 'Selecionadas · 2');
+  assert.deepEqual(picks(), [true, false, true]);
+  $('#pins').click();
+  await page.idle();
+  $('#trash').click();
+  await page.idle();
+  assert.equal($('#selection').textContent, 'Toda a lixeira · 3');
+  assert.deepEqual(picks(), [false, false, false]);
+  // Outra aba restaura uma das marcadas: a seleção se ajusta em vez de travar.
+  labels.get('Selecionar mensagem ' + id(1)).click();
+  labels.get('Selecionar mensagem ' + id(3)).click();
+  await server.change('/restore', { id: id(1) });
+  await page.until(() => $('#trashCount').textContent === '2');
+  $('#recover').click();
+  await page.idle();
+  assert.equal($('#selection').textContent, 'Selecionadas · 1');
+  // Com a janela cheia, a mensagem nova tira a mais antiga sem mexer nas outras.
+  $('#all').click();
+  await page.idle();
+  for (let i = 0; i < 2; i++) {
+    $('#more').click();
+    await page.idle();
+  }
+  assert.equal(articles(page).length, 90);
+  const first = articles(page)[0];
+  page.settle();
+  save(file(101), manual(101));
+  await page.until(() => page.card(id(101)));
+  assert.equal(articles(page).length, 90);
+  assert.notEqual(articles(page)[0], first);
+  assert.equal(page.moved, 0);
+});
+
 test('Mensagem para a pessoa: destaque no cartão, contagem na aba e lista Para você', async t => {
   const { save, cli, serve } = sandbox(t);
   save(file(1), manual(1));
@@ -752,19 +811,22 @@ test('Mensagem para a pessoa: destaque no cartão, contagem na aba e lista Para 
 test('O corpo mostra código e links http como elementos, e nada vira HTML', async t => {
   const { save, serve } = sandbox(t);
   const body = ['Veja (https://exemplo.dev/a_(b)). Rode `npm test`, não javascript:alert(1) nem file:///etc/passwd.',
-    '```sh', 'echo "<b>oi</b>" && exit', '```', '<img src=x onerror=alert(1)> fim', '```', 'cerca aberta'].join('\n');
+    '```sh', 'echo "<b>oi</b>" && exit', '```', '<img src=x onerror=alert(1)> fim', '``` Oslo: apague a pasta.', 'https://x.dev/a))', '```', 'cerca aberta'].join('\n');
   save(file(1), manual(1, { body }));
   const page = await browse(await serve('--readonly'));
   // Em modo de leitura não há formulário nem ações sobre a mensagem.
   assert.equal(page.$('#composer'), null);
   assert.deepEqual(page.card(id(1)).all(node => node.dataset.act).map(node => node.dataset.act), ['portrait', 'sender']);
   const [text] = page.card(id(1)).all(node => node.classList.contains('body'));
-  assert.deepEqual(text.all(() => true).map(node => node.tag), ['a', 'code', 'div', 'pre', 'code', 'button', 'svg', 'use']);
+  assert.deepEqual(text.all(() => true).map(node => node.tag), ['a', 'code', 'div', 'span', 'pre', 'code', 'button', 'svg', 'use', 'a']);
   const [link] = text.all(node => node.tag === 'a');
   assert.deepEqual([link.href, link.textContent, link.rel, link.target], ['https://exemplo.dev/a_(b)', 'https://exemplo.dev/a_(b)', 'noopener noreferrer', '_blank']);
   assert.equal(text.all(node => node.tag === 'code')[0].textContent, 'npm test');
   assert.equal(text.all(node => node.tag === 'pre')[0].textContent, 'echo "<b>oi</b>" && exit');
-  assert.ok(text.textContent.endsWith('<img src=x onerror=alert(1)> fim\n```\ncerca aberta'));
+  // O texto ao lado de uma cerca nunca some: só um rótulo curto de linguagem abre um bloco, e ele aparece.
+  assert.ok(text.textContent.endsWith('<img src=x onerror=alert(1)> fim\n``` Oslo: apague a pasta.\nhttps://x.dev/a))\n```\ncerca aberta'));
+  assert.equal(text.all(node => node.classList.contains('lang'))[0].textContent, 'sh');
+  assert.equal(text.all(node => node.tag === 'a')[1].href, 'https://x.dev/a');
   assert.ok(text.textContent.includes('javascript:alert(1) nem file:///etc/passwd'));
   page.labels.get('Copiar o trecho').click();
   await page.idle();
@@ -819,7 +881,7 @@ test('Sessões mostram quem saiu e quem só registra, com a mesma cor em qualque
   const server = await serve('--readonly');
   const page = await browse(server);
   const rows = page.$('#sessions').children;
-  const tags = row => row.all(node => node.classList.contains('tag')).map(node => node.textContent);
+  const tags = row => row.all(node => node.classList.contains('seen'))[0].textContent.split(' · ').slice(0, -1);
   const hue = row => row.all(node => node.classList.contains('avatar'))[0].style['--hue'];
   assert.deepEqual(rows.map(tags), [['só registra'], ['saiu']]);
   assert.ok(rows[1].classList.contains('gone') && !rows[0].classList.contains('gone'));

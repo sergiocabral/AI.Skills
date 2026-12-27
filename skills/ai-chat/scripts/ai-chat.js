@@ -1375,7 +1375,7 @@ function history(params) {
       const ref = channel.entries.get(id)?.message;
       return ref ? { id, from: ref.from, subject: ref.subject } : { id };
     });
-    return { ...msg, targets };
+    return { ...msg, targets, addressed: [...addressees(msg)].filter(Boolean) };
   });
   return { messages, start, total, revision: summary.revision };
 }
@@ -1732,7 +1732,7 @@ async function startWeb(port, automatic) {
 const palette = [
   ['bg', '#101216', '#f3f4f6'], ['side', '#14171c', '#e9ebef'], ['card', '#191c22', '#ffffff'],
   ['raise', '#1c2027', '#ffffff'], ['control', '#222831', '#eceef2'], ['control-2', '#303945', '#dfe3e9'],
-  ['line', '#282c33', '#dfe2e7'], ['line-2', '#353b46', '#c9ced6'], ['field', '#4b5360', '#949ba6'],
+  ['line', '#282c33', '#dfe2e7'], ['line-2', '#353b46', '#c9ced6'], ['field', '#6a7382', '#7d8591'],
   ['ink', '#f2f4f8', '#14171c'], ['text', '#d0d5dd', '#262c35'], ['soft', '#c3c8d2', '#39414d'],
   ['muted', '#969eac', '#5a6372'], ['faint', '#7d8796', '#7a8391'],
   ['accent', '#63e1be', '#0a7257'], ['accent-bg', '#18322e', '#d9f2e9'], ['accent-line', '#32534f', '#9fd8c5'],
@@ -1784,8 +1784,9 @@ function page(nonce) {
         </div>
         <div class="field">
           <div id="suggest" role="listbox" aria-label="Mencionar participante" hidden></div>
+          <span id="spoken" class="spoken" role="status"></span>
           <div class="writer">
-            <textarea rows="1" aria-label="Mensagem" id="text" maxlength="16000" placeholder="Mensagem… @ para mencionar" aria-controls="suggest" aria-autocomplete="list" required></textarea>
+            <textarea rows="1" aria-label="Mensagem" id="text" maxlength="16000" placeholder="Mensagem… @ para mencionar" required></textarea>
             <button id="send" class="primary" type="submit" aria-label="Enviar mensagem" disabled><span>Enviar</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 9-18 9 4-9zM7 12h14"/></svg></button>
           </div>
         </div>
@@ -1830,6 +1831,7 @@ code,kbd,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation 
 .hue{--color:hsl(var(--hue) var(--name));--shade:hsl(var(--hue) var(--tint))}
 .skip{position:fixed;left:12px;top:-80px;z-index:6;padding:9px 14px;border-radius:9px;background:var(--fill);color:var(--on-fill);font-weight:650;font-size:13px;text-decoration:none}
 .skip:focus{top:10px}
+.spoken{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 #app{display:grid;grid-template-columns:268px minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden}
 #shade{display:none}
 aside,main{display:flex;flex-direction:column;min-height:0}
@@ -1854,11 +1856,14 @@ nav h2{font-size:11px;line-height:16px;text-transform:uppercase;letter-spacing:1
 #days .item:hover{color:var(--ink)}
 #days svg{width:16px;color:var(--muted)}
 .participant{display:flex;align-items:center;gap:2px;min-width:0}
-.participant .item{min-width:0;flex:1;padding-right:6px}
+.participant .item{min-width:0;flex:1;padding:5px 6px 5px 12px}
+.participant .who{display:grid;min-width:0;text-align:left;line-height:1.3}
+.participant .who span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.participant .seen{font-size:11.5px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
 .participant .icon{width:32px;height:32px;color:var(--muted)}
 .participant .icon[aria-pressed=true]{color:var(--accent);background:var(--accent-bg)}
 .participant .icon svg{width:16px;height:16px}
-.participant.gone .who{color:var(--muted)}
+.participant.gone .name{color:var(--muted)}
 .participant.gone .avatar{filter:grayscale(.75)}
 .tag{flex:none;font-size:10.5px;line-height:16px;padding:0 6px;border-radius:5px;background:var(--neutral-bg);color:var(--neutral);font-weight:600;letter-spacing:.2px}
 aside footer{border-top:1px solid var(--line);padding:13px 16px 14px;color:var(--muted);font-size:13px;display:grid;gap:11px}
@@ -1881,7 +1886,7 @@ h1{margin:0;font-size:19px;font-weight:650;letter-spacing:-.45px;white-space:now
 .search:focus-within{border-color:var(--accent)}
 .search svg{width:17px;height:17px}
 .search input{min-width:0;width:100%;font-size:13px;line-height:20px;background:none;color:var(--ink);border:none;padding:0;outline:none}
-.search input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
+::placeholder{color:var(--muted);opacity:1}
 kbd{font-size:12px;line-height:17px;border:1px solid var(--line-2);padding:0 5px;border-radius:4px}
 .search:focus-within kbd,.search:has(input:not(:placeholder-shown)) kbd{display:none}
 .icon{min-width:34px;height:34px;border-radius:8px;display:grid;place-items:center;color:var(--soft)}
@@ -1934,6 +1939,8 @@ h3{font-size:15px;font-weight:620;letter-spacing:-.1px;margin:0 0 5px}
 .block pre{margin:0;padding:11px 46px 11px 13px;overflow:auto;font-size:12.5px;line-height:1.55;white-space:pre;tab-size:4;color:var(--text)}
 .block pre code{background:none;border:0;padding:0;font-size:inherit}
 .block .act{position:absolute;top:5px;right:5px;background:var(--code)}
+.block .lang{display:block;padding:7px 46px 0 13px;font:600 11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--muted);overflow-wrap:anywhere}
+.block .lang+pre{padding-top:4px}
 .reply,.work{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted)}
 .reply{width:100%;margin:0 0 9px;border-left:2px solid var(--color,var(--faint));padding:7px 10px;background:color-mix(in srgb,var(--bg) 55%,transparent);border-radius:2px 6px 6px 2px}
 button.reply:hover{background:var(--control);color:var(--ink)}
@@ -1956,21 +1963,20 @@ article.pinned .card{border-color:var(--gold-line)}
 .pager{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;padding:5px 10px;background:var(--side);border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
 .pager button,.identity{font-size:12px;color:var(--accent);font-weight:550;padding:6px 10px;border-radius:7px}
 .pager button:hover,.identity:hover{background:var(--accent-bg);color:var(--accent)}
-#all{padding-inline:9px;gap:8px;font-size:13px}
 #more{background:var(--control);color:var(--ink);border:1px solid var(--line-2)}
 #more:hover{background:var(--control-2);color:var(--ink)}
 #newer{display:block;margin:0 auto 68px;position:relative}
 #composer{border-top:1px solid var(--line);padding:12px var(--pad) 16px;background:var(--side)}
 .inner{margin:auto;max-width:calc(1000px - var(--pad) * 2)}
 #composer .row{display:flex;align-items:center;gap:6px;min-height:32px;padding:0 1px 6px}
-#clearTargets{width:28px;min-width:28px;height:28px;border-radius:50%;background:var(--control);color:var(--soft)}
+#clearTargets{flex:none;width:28px;min-width:28px;height:28px;border-radius:50%;background:var(--control);color:var(--soft)}
 #clearTargets:hover,#clearTargets:focus-visible{background:var(--control-2);color:var(--ink)}
 #clearTargets svg{width:16px;height:16px}
-#notice{color:var(--muted);font-size:12px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-left:4px}
-#composer .identity{margin-left:auto;display:flex;align-items:center;gap:7px;min-width:0;color:var(--soft);flex:none;max-width:40%}
+#notice{color:var(--muted);font-size:12px;min-width:0;flex:0 99 auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-left:4px}
+#composer .identity{margin-left:auto;display:flex;align-items:center;gap:7px;min-width:0;color:var(--soft);flex:0 1 auto;max-width:40%}
 #composer .identity svg{width:14px;height:14px}
 #whoName,#destLabel,#reference span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#dest{position:relative;min-width:0;max-width:60%;flex:none}
+#dest{position:relative;min-width:0;max-width:60%;flex:0 1 auto}
 #dest summary{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;cursor:pointer;border-radius:4px}
 #dest summary::-webkit-details-marker{display:none}
 #dest summary b{font-weight:550}
@@ -2046,7 +2052,7 @@ dialog .line{justify-content:flex-end;gap:20px;margin-top:22px;font-size:14px}
 #binTools button:hover:not(:disabled){filter:brightness(1.12)}
 #binTools #unselect{background:none;color:var(--soft);padding:4px}
 #binTools #unselect:hover{text-decoration:underline}
-#toasts{position:fixed;z-index:7;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);display:grid;gap:8px;width:min(440px,calc(100vw - 28px));pointer-events:none}
+#toasts{position:fixed;z-index:7;left:50%;top:calc(74px + env(safe-area-inset-top));transform:translateX(-50%);display:grid;gap:8px;width:min(440px,calc(100vw - 28px));pointer-events:none}
 .toast{pointer-events:auto;cursor:pointer;background:var(--raise);color:var(--ink);border:1px solid var(--line-2);border-left:3px solid var(--accent);box-shadow:0 8px 34px var(--shadow);border-radius:10px;padding:11px 14px;font-size:13px;overflow-wrap:anywhere}
 .toast.bad{border-left-color:var(--danger)}
 @media(max-width:980px){
@@ -2080,7 +2086,7 @@ dialog .line{justify-content:flex-end;gap:20px;margin-top:22px;font-size:14px}
   article{grid-template-columns:minmax(0,1fr);position:relative;margin-bottom:12px}
   article .portrait{position:absolute;left:13px;top:12px}
   article .avatar{width:30px;height:30px;font-size:11px}
-  .card{border-radius:14px;padding:11px 13px 8px}
+  .card{border-radius:14px;padding:11px 13px 8px;reading-flow:grid-order}
   .card>.head{grid-column:1/-1;padding-left:40px;min-height:30px}
   .sub{padding-left:40px;margin-bottom:10px}
   .card>.work{grid-column:1;order:8;align-self:center;margin:6px 0 0}
@@ -2109,6 +2115,10 @@ dialog .line{justify-content:flex-end;gap:20px;margin-top:22px;font-size:14px}
 }
 @media(max-width:760px) and (max-height:540px){#notice{display:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+@media(forced-colors:active){
+  [aria-pressed=true],.option[aria-selected=true],.pop label:has(input:checked){forced-color-adjust:none;background:Highlight;color:HighlightText}
+  [aria-pressed=true] small{color:inherit;background:none}
+}
 </style>
 </head>
 <body>
@@ -2142,7 +2152,7 @@ ${writable ? '<a class="skip" id="skipText" href="#text">Ir para a caixa de mens
       <button id="close" class="icon mobile" aria-label="Fechar menu"><svg aria-hidden="true"><use href="#x"/></svg></button>
     </div>
     <nav>
-      <button class="item" id="all" aria-pressed="true"><svg aria-hidden="true"><use href="#chat"/></svg><span>Todas as mensagens</span><small id="count"></small></button>
+      <button class="item" id="all" aria-pressed="true" title="Todas as mensagens"><svg aria-hidden="true"><use href="#chat"/></svg><span>Todas</span><small id="count"></small></button>
       <button class="item" id="mine" aria-pressed="false" hidden><svg aria-hidden="true"><use href="#bell"/></svg><span>Para você</span><small id="mineCount"></small></button>
       <button class="item" id="pins" aria-pressed="false"><svg aria-hidden="true"><use href="#pin"/></svg><span>Fixadas</span><small id="pinCount"></small></button>
       ${writable ? `<button class="item" id="trash" aria-pressed="false"><svg aria-hidden="true"><use href="#bin"/></svg><span>Lixeira</span><small id="trashCount"></small></button>
@@ -2253,7 +2263,7 @@ function client(batch, instance, place) {
   let authors = new Map(), archived = new Map(), selected = '', term = '', mode = '';
   let view = { messages: [], start: 0, total: 0, revision: 0 };
   let everything = false, pending = 0, unseen = 0, loading, searchTimer, retryTimer, lastTop = 0, tabbed = 0;
-  let display = '', channel, source, reconnectTimer, watchdog, away = null, boxes = [];
+  let display = '', channel, source, reconnectTimer, watchdog, away = null, boxes = [], order = [], binSize = 0;
   const trouble = { stale: '', fetch: '', silent: '' };
 
   // Sem armazenamento no navegador, cada escolha vale até a página fechar.
@@ -2286,15 +2296,17 @@ function client(batch, instance, place) {
 
   // Troca só o que mudou. Quem lê, seleciona um trecho ou navega pelo teclado não perde o lugar.
   function sync(parent, nodes) {
+    // Primeiro sai o que não fica. Assim, quem fica não precisa ser movido para dar lugar.
+    const keep = new Set(nodes);
+    for (let node = parent.firstChild; node;) {
+      const next = node.nextSibling;
+      if (!keep.has(node)) node.remove();
+      node = next;
+    }
     let cursor = parent.firstChild;
     for (const node of nodes) {
       if (node === cursor) cursor = cursor.nextSibling;
       else parent.insertBefore(node, cursor);
-    }
-    while (cursor) {
-      const next = cursor.nextSibling;
-      cursor.remove();
-      cursor = next;
     }
   }
 
@@ -2356,9 +2368,9 @@ function client(batch, instance, place) {
   function ago(utc) {
     const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(utc)) / 60000));
     if (minutes < 1) return 'agora';
-    if (minutes < 60) return minutes + ' min';
-    if (minutes < 1440) return Math.floor(minutes / 60) + ' h';
-    if (minutes < 10080) return Math.floor(minutes / 1440) + ' d';
+    if (minutes < 60) return 'há ' + minutes + ' min';
+    if (minutes < 1440) return 'há ' + Math.floor(minutes / 60) + ' h';
+    if (minutes < 10080) return 'há ' + Math.floor(minutes / 1440) + ' d';
     return briefDay.format(new Date(utc)).replace(' de ', ' ');
   }
 
@@ -2438,8 +2450,9 @@ function client(batch, instance, place) {
     }
   }
 
-  function codeBlock(code) {
+  function codeBlock(code, language) {
     const box = element('div', 'block'), pre = element('pre'), button = element('button', 'act');
+    if (language) box.append(element('span', 'lang', language));
     pre.append(element('code', '', code));
     button.type = 'button';
     button.title = 'Copiar o trecho';
@@ -2452,11 +2465,16 @@ function client(batch, instance, place) {
 
   // Um link nunca leva a pontuação que o cerca. Parênteses só ficam quando abrem dentro dele.
   function address(url) {
-    const count = mark => url.split(mark).length - 1;
+    const count = {};
+    for (const mark of url) if ('()[]{}'.includes(mark)) count[mark] = (count[mark] || 0) + 1;
+    let end = url.length;
     for (;;) {
-      const last = url.at(-1), pair = ')]}'.indexOf(last);
-      if ('.,;:!?*_\'"'.includes(last) || (pair >= 0 && count(last) > count('([{'[pair]))) url = url.slice(0, -1);
-      else return url;
+      const last = url[end - 1] || '', pair = last ? ')]}'.indexOf(last) : -1;
+      if (last && '.,;:!?*_\'"'.includes(last)) end--;
+      else if (pair >= 0 && count[last] > (count['([{'[pair]] || 0)) {
+        count[last]--;
+        end--;
+      } else return url.slice(0, end);
     }
   }
 
@@ -2482,21 +2500,29 @@ function client(batch, instance, place) {
       parts.push(part.slice(last));
     }
     const lines = text.split('\n');
+    // Sem fecho para uma cerca, cercas iguais ou maiores mais adiante também não têm.
+    const unclosed = {};
     let open = [];
     const flush = () => {
       if (open.length) inline(open.join('\n'));
       open = [];
     };
     for (let i = 0; i < lines.length; i++) {
-      const fence = lines[i].match(/^ {0,3}(`{3,}|~{3,})[^`]*$/);
-      const closing = fence && new RegExp('^ {0,3}' + fence[1][0] + '{' + fence[1].length + ',}\\s*$');
-      const end = fence ? lines.findIndex((line, j) => j > i && closing.test(line)) : -1;
+      // Só um rótulo curto de linguagem acompanha a cerca. Qualquer outro texto na linha fica à vista, como texto.
+      const fence = lines[i].match(/^ {0,3}(`{3,}|~{3,}) *([\w+#.-]{0,24}) *$/);
+      const mark = fence?.[1][0], size = fence?.[1].length;
+      let end = -1;
+      if (fence && !(size >= unclosed[mark])) {
+        const closing = new RegExp('^ {0,3}' + mark + '{' + size + ',}\\s*$');
+        end = lines.findIndex((line, j) => j > i && closing.test(line));
+        if (end < 0) unclosed[mark] = size;
+      }
       if (end < 0) {
         open.push(lines[i]);
         continue;
       }
       flush();
-      parts.push(codeBlock(lines.slice(i + 1, end).join('\n')));
+      parts.push(codeBlock(lines.slice(i + 1, end).join('\n'), fence[2]));
       i = end;
     }
     flush();
@@ -2612,12 +2638,11 @@ function client(batch, instance, place) {
 
   function sessionRow(id, info) {
     const row = element('div', info.state === 'saiu' ? 'participant gone' : 'participant');
-    const item = element('button', 'item'), when = element('small');
+    const item = element('button', 'item'), who = element('span', 'who'), when = element('span', 'seen');
     item.type = 'button';
     item.title = 'Ver ficha de ' + info.label + ' · ' + id;
-    item.append(avatar(id), element('span', 'who', info.label));
-    if (info.state) item.append(element('span', 'tag', info.state));
-    item.append(when);
+    who.append(element('span', 'name', info.label), when);
+    item.append(avatar(id), who);
     item.onclick = () => showProfile(id);
     const byAuthor = element('button', 'icon');
     byAuthor.type = 'button';
@@ -2633,7 +2658,7 @@ function client(batch, instance, place) {
     for (const [id, row] of rows) {
       const info = authors.get(id);
       if (!info) continue;
-      row.when.textContent = ago(info.last);
+      row.when.textContent = (info.state ? info.state + ' · ' : '') + ago(info.last);
       row.when.title = 'Última mensagem: ' + clock(info.last) + ' · ' + plural(info.count, 'mensagem', 'mensagens');
       row.byAuthor.setAttribute('aria-pressed', id === selected);
     }
@@ -2740,7 +2765,7 @@ function client(batch, instance, place) {
         }
         list.push(stamps.get(day));
       }
-      const forMe = Boolean(mine) && msg.from !== mine && (msg.mentions.includes(mine) || msg.targets.some(t => t.from === mine));
+      const forMe = Boolean(mine) && msg.from !== mine && msg.addressed.includes(mine);
       const people = [msg.from, ...msg.mentions, ...msg.targets.map(t => t.from || '')];
       const sig = JSON.stringify([msg, mode === 'trash', forMe, people.map(nameFor), participant(msg.from)?.initials]);
       let card = cards.get(msg.id);
@@ -2781,7 +2806,17 @@ function client(batch, instance, place) {
     $('#newer').hidden = !hasNewer();
     sync(feed, list);
     // Um cartão refeito devolve o foco ao mesmo controle, como o botão de fixar depois de fixar.
-    if (grip && !feed.contains(held)) cards.get(grip[0])?.focus.get(grip[1])?.focus({ preventScroll: true });
+    // Se a mensagem saiu da lista, o foco passa para a vizinha.
+    for (const [id, card] of cards) if (card.focus.has('pick')) card.focus.get('pick').checked = checked.has(id);
+    if (grip && feed.contains(held) && document.activeElement !== held) held.focus({ preventScroll: true });
+    else if (grip && !feed.contains(held)) {
+      const at = order.indexOf(grip[0]);
+      const near = cards.has(grip[0]) ? grip[0]
+        : [...order.slice(at + 1), ...order.slice(0, Math.max(0, at)).reverse()].find(id => cards.has(id));
+      const card = cards.get(near);
+      (card?.focus.get(grip[1]) || card?.focus.get('sender') || scroll).focus({ preventScroll: true });
+    }
+    order = view.messages.map(msg => msg.id);
   }
 
   function focusMessage(id) {
@@ -2800,8 +2835,12 @@ function client(batch, instance, place) {
 
   // A janela normalmente contém até três lotes. A borda oposta é recuperada
   // pelo cursor quando a pessoa inverte o sentido da rolagem.
+  const scopeNow = () => JSON.stringify([mode, selected, term, mode === 'mine' ? myId() : '']);
   async function load(kind = 'tail', target = '') {
     if (trouble.stale) return;
+    // Uma página só se junta à lista que veio da mesma consulta. Outra lista, outro autor ou outra busca recomeçam do fim.
+    const scope = scopeNow();
+    if (view.scope !== scope && kind !== 'jump') kind = 'tail';
     clearTimeout(retryTimer);
     loading?.abort();
     const request = loading = new AbortController();
@@ -2849,8 +2888,11 @@ function client(batch, instance, place) {
       const expected = kind === 'append' ? revision + 1 : revision;
       const behind = merged && page.revision > expected;
       if (behind) page.revision = expected;
+      page.scope = scope;
       view = page;
-      if (live && !follow && channel.append) pending = Math.max(0, pending + view.total - prevCount);
+      // Conta o que chegou. Uma fixação na lista de fixadas ou uma restauração aumentam o total sem serem mensagens novas.
+      if (live && !follow && view.total > prevCount && mode !== 'pinned' && channel.trashed >= binSize) pending += view.total - prevCount;
+      binSize = channel.trashed;
       if (kind === 'tail' || kind === 'jump') pending = 0;
       render();
       if (kind === 'tail' || follow) scroll.scrollTop = scroll.scrollHeight;
@@ -2892,10 +2934,10 @@ function client(batch, instance, place) {
 
   // A seleção da lixeira acompanha a pessoa entre páginas e buscas. Só a troca de lista a desfaz.
   function filter(id = '', kind = '') {
+    if (kind !== 'trash' || mode !== 'trash') checked.clear();
     mode = kind;
     selected = id;
     query.value = '';
-    checked.clear();
     menu(false);
     search(false);
     reset();
@@ -2985,7 +3027,10 @@ function client(batch, instance, place) {
     }
     if (event.key === 'Escape') {
       if ($('#app').classList.contains('open')) menu(false);
-      else if (composer && $('#dest').open) $('#dest').open = false;
+      else if (composer && $('#dest').open) {
+        $('#dest').open = false;
+        $('#text').focus();
+      }
       else if (query === document.activeElement || query.value || $('#top').classList.contains('searching')) {
         const had = query.value;
         search(false);
@@ -3013,7 +3058,7 @@ function client(batch, instance, place) {
       clearTimeout(slow);
     }
     try { result = await response.json(); } catch { /* A resposta de erro pode vir sem corpo. */ }
-    if (!response.ok) throw new Error(result.error || 'Falha ao alterar a conversa.');
+    if (!response.ok) throw Object.assign(new Error(result.error || 'Falha ao alterar a conversa.'), { status: response.status });
     return result;
   }
 
@@ -3051,7 +3096,18 @@ function client(batch, instance, place) {
       if (mode === 'trash') showSelection();
       if (result.skipped) toast('Processadas: ' + result.changed + '. Preservadas por alteração ou conflito: ' + result.skipped + '.', true);
       menu(false);
-    } catch (error) { toast(error.message, true); }
+    } catch (error) {
+      toast(error.message, true);
+      // Outra aba pode ter restaurado ou excluído parte da seleção: fica marcado só o que ainda está na lixeira.
+      if (error.status === 409 && scope.ids && mode === 'trash') {
+        try {
+          const all = await (await fetch('/messages?trash=1&all=1')).json();
+          const left = new Set(all.messages.map(msg => msg.id));
+          for (const id of [...checked]) if (!left.has(id)) checked.delete(id);
+          render();
+        } catch { /* A lista volta a ser conferida na próxima tentativa. */ }
+      }
+    }
   }
 
   // A busca filtra a lista visível. A seleção em grupo usa todos os autores de IA do canal.
@@ -3142,6 +3198,7 @@ function client(batch, instance, place) {
     const input = $('#text'), submit = $('#send'), dialog = $('#identity'), name = $('#display');
     const dest = $('#dest'), error = $('#sendError'), lookup = $('#recipientSearch'), suggest = $('#suggest');
     const draft = 'ai-chat.draft.' + place;
+    const say = text => { $('#spoken').textContent = text; };
     // Em telas de toque, Enter quebra a linha e o botão envia. Com teclado, Enter envia e Shift+Enter quebra a linha.
     const touch = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
     let resume = false, busy = false, options = [], current = 0, dismissed = -1, draftTimer;
@@ -3206,6 +3263,10 @@ function client(batch, instance, place) {
         event.target.click();
       }
     };
+    // Sair do Para pelo teclado fecha a lista, que de outro modo cobriria as sugestões.
+    dest.addEventListener('focusout', event => {
+      if (event.relatedTarget && !dest.contains(event.relatedTarget)) dest.open = false;
+    });
     dest.ontoggle = () => {
       if (!dest.open) {
         lookup.value = '';
@@ -3239,6 +3300,7 @@ function client(batch, instance, place) {
       dialog.close();
       render();
       showLatest();
+      if (mode === 'mine') load();
       if (resume) send();
     };
     document.addEventListener('click', event => {
@@ -3263,11 +3325,23 @@ function client(batch, instance, place) {
       const others = !at || at.start === dismissed ? [] : [...authors.values()].filter(person => person.id !== myId());
       options = others.map(person => [rank(person), person]).filter(([score]) => score < 3)
         .sort((a, b) => a[0] - b[0]).slice(0, 6).map(([, person]) => person);
+      show();
+    }
+    // Enquanto a lista está aberta, a caixa de texto se apresenta como caixa de combinação.
+    function show() {
+      const was = !suggest.hidden;
       current = Math.min(current, Math.max(0, options.length - 1));
       suggest.hidden = !options.length;
-      input.setAttribute('aria-expanded', options.length > 0);
+      const state = { role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'suggest', 'aria-autocomplete': 'list',
+        'aria-haspopup': 'listbox', 'aria-activedescendant': 'suggest-' + current };
+      for (const [key, value] of Object.entries(state)) {
+        if (options.length) input.setAttribute(key, value);
+        else input.removeAttribute(key);
+      }
+      if (options.length && !was) say(plural(options.length, 'sugestão', 'sugestões') + '. Setas escolhem, Enter menciona e Esc fecha.');
       suggest.replaceChildren(...options.map((person, index) => {
         const option = element('button', 'option');
+        option.id = 'suggest-' + index;
         option.type = 'button';
         option.tabIndex = -1;
         option.setAttribute('role', 'option');
@@ -3288,6 +3362,7 @@ function client(batch, instance, place) {
       updateRecipients();
       input.focus();
       input.oninput();
+      say(person.label + ' entrou nos destinatários.');
     }
 
     input.oninput = () => {
@@ -3303,7 +3378,10 @@ function client(batch, instance, place) {
     input.onclick = input.onkeyup = event => {
       if (!['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) offer();
     };
-    input.onblur = () => { suggest.hidden = true; };
+    input.onblur = () => {
+      options = [];
+      show();
+    };
     input.onkeydown = event => {
       if (event.isComposing) return;
       if (!suggest.hidden && options.length) {
@@ -3312,7 +3390,8 @@ function client(batch, instance, place) {
           current = (current + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length;
           return offer();
         }
-        if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
+        // Tab só aceita a sugestão depois de alguma letra: com o arroba sozinho, ele segue para o próximo controle.
+        if ((event.key === 'Enter' || (event.key === 'Tab' && token()?.word)) && !event.shiftKey) {
           event.preventDefault();
           return choose(current);
         }
@@ -3389,6 +3468,7 @@ function client(batch, instance, place) {
     const append = !mode && !everything && channel.append && view.revision + 1 === channel.revision && view.messages.length;
     if (!view.revision) load();
     else if (view.revision !== channel.revision) load(append ? 'append' : 'refresh');
+    else if (view.scope !== scopeNow()) load();
   }
 
   function connect() {

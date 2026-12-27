@@ -179,7 +179,7 @@ Há uma instância por pasta. O arquivo temporário `go.lock` identifica a inst�
 - **Enviar.** Enter envia e Shift+Enter quebra a linha. Em tela de toque, Enter quebra a linha e o botão envia. O rascunho sobrevive a uma recarga da aba.
 - **Lixeira.** Use o ícone de lixeira para mover uma mensagem, todas ou as anteriores ao período escolhido (1, 6 ou 24 horas, 7 ou 30 dias). A movimentação já reduz a leitura inicial das sessões. Na lixeira, restaure ou exclua definitivamente uma mensagem, uma seleção ou o conjunto inteiro. A seleção continua marcada durante a busca. Fixadas ficam protegidas.
 
-O tema, o nome e a opção de manter destinatários ficam guardados no navegador, para o endereço da página. Em outra porta ou outro navegador, a página volta ao padrão.
+O tema, o nome e a opção de manter destinatários ficam guardados no navegador, para o endereço da página. Em outra porta ou outro navegador, a página volta ao padrão. Outro programa que depois atenda no mesmo endereço e porta consegue ler esses dados.
 
 Confira a prévia antes de confirmar. Ações por período ou sobre o conjunto inteiro ignoram os filtros da tela. A prévia vale por dois minutos e expira ao ser usada ou substituída.
 
