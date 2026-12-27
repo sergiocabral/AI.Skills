@@ -11,7 +11,7 @@ const path = require('node:path');
 const { parseArgs } = require('node:util');
 const { randomBytes, randomInt, createHash } = require('node:crypto');
 
-const version = '2.3.1';
+const version = '2.4.0';
 const protocol = 'ai-chat@2.0.0';
 const commands = ['serve', 'stop', 'prepare', 'init', 'wait', 'monitor', 'inbox', 'ack', 'read', 'send', 'reply', 'sessions', 'history', 'search', 'pinned', 'status', 'doctor'];
 const types = ['chegada', 'conversa', 'coordenacao', 'despedida'];
@@ -1292,6 +1292,23 @@ function byDate(entries, formatter) {
   return [...days.values()];
 }
 
+// A quem a mensagem se dirige: quem ela menciona e os autores das mensagens que ela responde.
+function addressees(msg) {
+  const author = id => (active.entries.get(id) || trash.entries.get(id))?.message.from;
+  return new Set([...msg.mentions, ...msg.replies.map(author)]);
+}
+
+// Quantas mensagens ativas chamam cada pessoa. A página destaca as que chegam para quem a usa.
+function calls(entries) {
+  const counts = {};
+  for (const { message: msg } of entries.values()) {
+    for (const id of addressees(msg)) {
+      if (id?.startsWith('humano-') && id !== msg.from) counts[id] = (counts[id] || 0) + 1;
+    }
+  }
+  return counts;
+}
+
 function notify(res, formatter, append) {
   const days = byDate(active.entries, formatter);
   res.write('data: ' + JSON.stringify({ ...summary, days, append }) + '\n\n');
@@ -1313,7 +1330,7 @@ function refresh() {
   summary = {
     instance, warning, revision: (summary?.revision || 0) + 1, folder: path.basename(folder),
     total: entries.size, people: webPeople(entries), trashed: trash.entries.size, trashPeople: webPeople(trash.entries),
-    pinned: [...entries.values()].filter(e => e.message.pinned).length
+    pinned: [...entries.values()].filter(e => e.message.pinned).length, called: calls(entries)
   };
   for (const [res, format] of clients) notify(res, format, append);
 }
@@ -1330,13 +1347,14 @@ function update() {
 
 function history(params) {
   const term = normalize(params.get('q') || '').trim();
-  const from = params.get('from');
+  const from = params.get('from'), to = params.get('to');
   const pinned = params.has('pinned');
   const channel = params.has('trash') ? trash : active;
   const matches = [];
   for (const entry of channel.entries.values()) {
     const msg = entry.message;
     if (from && msg.from !== from || pinned && !msg.pinned) continue;
+    if (to && (msg.from === to || !addressees(msg).has(to))) continue;
     if (!matchesTerm(entry, term) && ![msg.from, ...msg.mentions].some(id =>
       normalize(aliases.values.get(id)?.alias || '').includes(term))) continue;
     matches.push(msg);
@@ -1473,6 +1491,7 @@ function webServer() {
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; frame-ancestors 'none'`);
     if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '')) return res.writeHead(403).end();
     const [route, query] = req.url.split('?', 2);
@@ -1709,14 +1728,45 @@ async function startWeb(port, automatic) {
   }
 }
 
+// Cada cor tem um valor para o tema escuro e outro para o claro. As regras da página só usam estes nomes.
+const palette = [
+  ['bg', '#101216', '#f3f4f6'], ['side', '#14171c', '#e9ebef'], ['card', '#191c22', '#ffffff'],
+  ['raise', '#1c2027', '#ffffff'], ['control', '#222831', '#eceef2'], ['control-2', '#303945', '#dfe3e9'],
+  ['line', '#282c33', '#dfe2e7'], ['line-2', '#353b46', '#c9ced6'], ['field', '#4b5360', '#949ba6'],
+  ['ink', '#f2f4f8', '#14171c'], ['text', '#d0d5dd', '#262c35'], ['soft', '#c3c8d2', '#39414d'],
+  ['muted', '#969eac', '#5a6372'], ['faint', '#7d8796', '#7a8391'],
+  ['accent', '#63e1be', '#0a7257'], ['accent-bg', '#18322e', '#d9f2e9'], ['accent-line', '#32534f', '#9fd8c5'],
+  ['fill', '#63e1be', '#0c7a5f'], ['fill-2', '#8eeace', '#096349'], ['on-fill', '#0a2920', '#ffffff'],
+  ['hover', '#ffffff0d', '#0f172a0f'], ['warn', '#efbd78', '#8a5200'], ['warn-bg', '#362c22', '#fcefd4'],
+  ['danger', '#ffb5a7', '#b42318'], ['danger-bg', '#402b2c', '#fde8e4'], ['danger-fill', '#ffb5a7', '#b42318'],
+  ['on-danger', '#431c16', '#ffffff'], ['gold', '#f4ca80', '#855d00'], ['gold-bg', '#3a3021', '#fbeecb'],
+  ['gold-line', '#957745', '#b07d00'], ['violet', '#c9c1ff', '#5746b8'], ['violet-bg', '#322c4c', '#ebe8fa'],
+  ['rose', '#edb4ac', '#a03a26'], ['rose-bg', '#382929', '#fbe5df'], ['amber', '#e0bf83', '#855400'],
+  ['amber-bg', '#372f24', '#fbecd0'], ['neutral', '#bec5d2', '#465060'], ['neutral-bg', '#252a34', '#e6e9ee'],
+  ['mine', '#152522', '#ecf8f3'], ['mine-line', '#25443e', '#bfe3d6'], ['human', '#94f1d5', '#0a6a51'],
+  ['human-bg', '#20443c', '#cdeee2'], ['code', '#0f1115', '#f3f4f6'], ['shadow', '#00000070', '#1c24302e'],
+  ['veil', '#06090dbf', '#1c243073'], ['select', '#225849', '#b6e7d7'], ['select-ink', '#ffffff', '#14171c'],
+  ['scroll', '#383e48', '#b9bfc9'], ['name', '83% 76%', '75% 25%'], ['tint', '35% 22%', '60% 92%']
+];
+const tokens = column => palette.map(row => '--' + row[0] + ':' + row[column]).join(';');
+
+// O ícone da aba vai no próprio documento. A segunda versão avisa que há mensagem para a pessoa.
+function tabIcon(alert) {
+  const mark = alert ? '<circle cx="28" cy="8" r="7" fill="#ff8a65" stroke="#101216" stroke-width="2"/>' : '';
+  return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">' +
+    '<rect width="36" height="36" rx="8" fill="#101216"/><path fill="#63e1be" fill-rule="evenodd" d="M11 8h11q5 0 5 5v6q0 5-5 5h-7l-6 5v-6' +
+    'q-2-2-2-4v-6q0-5 4-5zm0 6.5h2.5v3h-2.5zm4.5 0h2.5v3h-2.5zm4.5 0h2.5v3h-2.5z"/>' + mark + '</svg>');
+}
+
 function page(nonce) {
+  const key = createHash('sha256').update('web\0' + channelKey()).digest('hex').slice(0, 12);
+  const mode = (writable ? 'Envio habilitado' : 'Somente leitura') + ' · v' + version;
   const composer = writable ? `<form id="composer" autocomplete="off">
-      <div>
+      <div class="inner">
         <div id="reference" hidden></div>
-        <small id="replyNotice" role="status" hidden></small>
         <div class="row">
           <details id="dest">
-            <summary>Para <span id="destLabel">Sem menções</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <summary><span>Para</span><b id="destLabel">Sem menções</b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
             <div class="pop">
               <input id="recipientSearch" type="search" aria-label="Buscar participante" placeholder="Nome ou código" autocomplete="off">
               <div class="targetModes">
@@ -1724,303 +1774,346 @@ function page(nonce) {
                 <label><input type="checkbox" id="allAI" disabled><span id="aiLabel">Todas as IAs (0)</span></label>
               </div>
               <div id="choices" role="group" aria-label="Participantes"></div>
-              <small>Todos podem ler. Menções e respostas geram avisos.</small>
+              <label class="keep"><input type="checkbox" id="keep">Manter depois de enviar</label>
+              <small>Todos podem ler. Só menções e respostas avisam quem acompanha o canal.</small>
             </div>
           </details>
-          <button type="button" id="clearTargets" class="icon" title="Limpar destinatários e respostas" aria-label="Limpar destinatários e respostas" hidden><svg><use href="#x"/></svg></button>
-          <button type="button" class="identity" title="Alterar seu nome"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg><span>Seu nome</span></button>
+          <button type="button" id="clearTargets" class="icon" title="Limpar destinatários e respostas" aria-label="Limpar destinatários e respostas" hidden><svg aria-hidden="true"><use href="#x"/></svg></button>
+          <small id="notice" role="status"></small>
+          <button type="button" id="who" class="identity" title="Alterar seu nome"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg><span id="whoName">Seu nome</span></button>
         </div>
-        <div class="writer">
-          <textarea rows="1" aria-label="Mensagem" id="text" maxlength="16000" placeholder="Mensagem… @ para mencionar" required></textarea>
-          <button id="send" class="primary" type="submit" aria-label="Enviar mensagem" disabled><span>Enviar</span><svg viewBox="0 0 24 24"><path d="m3 3 18 9-18 9 4-9zM7 12h14"/></svg></button>
+        <div class="field">
+          <div id="suggest" role="listbox" aria-label="Mencionar participante" hidden></div>
+          <div class="writer">
+            <textarea rows="1" aria-label="Mensagem" id="text" maxlength="16000" placeholder="Mensagem… @ para mencionar" aria-controls="suggest" aria-autocomplete="list" required></textarea>
+            <button id="send" class="primary" type="submit" aria-label="Enviar mensagem" disabled><span>Enviar</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 9-18 9 4-9zM7 12h14"/></svg></button>
+          </div>
         </div>
         <div id="sendError" class="error" role="alert" hidden></div>
       </div>
-    </form>
-    <dialog id="identity">
-      <form>
-        <h2>Como quer aparecer no chat?</h2>
-        <p>Seu nome ficará nas mensagens com a indicação “Humano”. Vamos lembrá-lo nesta aba.</p>
-        <input type="text" id="display" aria-label="Seu nome" placeholder="Seu nome" maxlength="64" autofocus autocomplete="off" required>
-        <div class="line"><button type="button" id="cancel">Cancelar</button><button class="primary" type="submit">Salvar</button></div>
-      </form>
-    </dialog>` : '';
+    </form>` : '';
+  const identity = writable ? `<dialog id="identity" aria-labelledby="identityTitle">
+  <form id="identityForm">
+    <h2 id="identityTitle">Como quer aparecer no chat?</h2>
+    <p>Seu nome fica nas mensagens com a indicação “Humano”. Este navegador vai lembrá-lo.</p>
+    <input type="text" id="display" aria-label="Seu nome" placeholder="Seu nome" maxlength="64" autofocus autocomplete="off" required>
+    <div class="line"><button type="button" id="cancel">Cancelar</button><button class="primary" id="saveName" type="submit">Salvar</button></div>
+  </form>
+</dialog>` : '';
   return `<!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#101216">
-<link rel="icon" href="data:,">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" id="themeColor" content="${palette[0][1]}" data-dark="${palette[0][1]}" data-light="${palette[0][2]}">
+<link rel="icon" id="favicon" href="${tabIcon(false)}" data-plain="${tabIcon(false)}" data-alert="${tabIcon(true)}">
 <title>AI.Chat</title>
+<script nonce="${nonce}">try{var t=localStorage.getItem("ai-chat.theme")}catch(e){}document.documentElement.dataset.theme=t==="light"||t==="dark"?t:matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"</script>
 <style>
-:root{color-scheme:dark;--bg:#101216;--side:#14171c;--line:#282c33;--muted:#969eac;--ink:#f2f4f8;--mint:#63e1be;--mint-bg:#18322e;--pad:clamp(20px,4vw,68px)}
-*{box-sizing:border-box}
+:root,::backdrop{${tokens(1)};--pad:clamp(20px,4vw,68px)}
+[data-theme=light],[data-theme=light] ::backdrop{${tokens(2)}}
+html{color-scheme:dark}
+html[data-theme=light]{color-scheme:light}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--scroll) transparent}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Inter","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-button,input{font:inherit;color:inherit}
+button,input,textarea,select{font:inherit;color:inherit}
 button{border:0;background:none;cursor:pointer;padding:0;text-align:left}
 button:hover{color:var(--ink)}
-button:focus-visible,input:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
-button,article{transition:background-color .15s,color .15s}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button,article,.card{transition:background-color .15s,color .15s,border-color .15s}
 svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
 [hidden],.mobile{display:none!important}
-::selection{background:#225849;color:white}
-*{scrollbar-width:thin;scrollbar-color:#383e48 transparent}
-#app{display:grid;grid-template-columns:260px minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden}
+::selection{background:var(--select);color:var(--select-ink)}
+code,kbd,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
+.hue{--color:hsl(var(--hue) var(--name));--shade:hsl(var(--hue) var(--tint))}
+.skip{position:fixed;left:12px;top:-80px;z-index:6;padding:9px 14px;border-radius:9px;background:var(--fill);color:var(--on-fill);font-weight:650;font-size:13px;text-decoration:none}
+.skip:focus{top:10px}
+#app{display:grid;grid-template-columns:268px minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden}
 #shade{display:none}
 aside,main{display:flex;flex-direction:column;min-height:0}
 aside{background:var(--side);border-right:1px solid var(--line)}
-header,.brand,footer,.line,.item,.tools,.stamp,.bubble,.info,.search,.notice{display:flex;align-items:center}
-.brand,header{height:76px;flex:none;border-bottom:1px solid var(--line)}
-.brand{padding:0 24px;gap:11px;font-size:22px;letter-spacing:-.8px;font-weight:750}
-.brand svg.logo{width:34px;height:34px;color:var(--mint);stroke:none}
-.brand span span{color:var(--mint)}
-nav{flex:1;min-height:0;overflow:auto;padding:24px 15px}
-nav h2{font-size:11px;line-height:16px;text-transform:uppercase;letter-spacing:1.55px;color:#9098a6;font-weight:650;margin:30px 12px 10px}
-#sessions,#days{display:grid;grid-template-columns:minmax(0,1fr);gap:3px}
-.item{width:100%;color:#c3c8d2;border-radius:9px;gap:11px;padding:10px 12px;min-height:43px;font-size:14px;font-weight:500}
-.item:hover,.icon:hover{background:#ffffff0d}
-.item[aria-pressed=true]{background:var(--mint-bg);color:var(--mint)}
+header,.brand,.line,.item,.tools,.stamp,.info,.search,.notice,.place{display:flex;align-items:center}
+.brand,header{height:68px;flex:none;border-bottom:1px solid var(--line)}
+.brand{padding:0 22px;gap:11px;font-size:21px;letter-spacing:-.8px;font-weight:750}
+.brand svg.logo{width:32px;height:32px;color:var(--accent);stroke:none}
+.brand span span{color:var(--accent)}
+nav{flex:1;min-height:0;overflow:auto;padding:18px 14px}
+nav h2{font-size:11px;line-height:16px;text-transform:uppercase;letter-spacing:1.55px;color:var(--muted);font-weight:650;margin:26px 12px 9px}
+#sessions,#days{display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
+.item{width:100%;color:var(--soft);border-radius:9px;gap:11px;padding:9px 12px;min-height:41px;font-size:14px;font-weight:500}
+.item:hover,.icon:hover{background:var(--hover)}
+.item[aria-pressed=true]{background:var(--accent-bg);color:var(--accent)}
 .item span:not(.avatar){white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-.item small{margin-left:auto;font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted)}
+.item small{margin-left:auto;flex:none;font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted)}
 .item[aria-pressed=true] small{color:inherit}
+.item small.alert{background:var(--fill);color:var(--on-fill);font-weight:700;border-radius:10px;padding:0 7px;min-width:20px;text-align:center}
 .item svg{width:18px;height:18px}
-#days .item{padding-block:7px;color:#aeb5c1;font-size:13px;min-height:38px}
-#days .item:hover{color:white}
+#days .item{padding-block:7px;font-size:13px;min-height:36px}
+#days .item:hover{color:var(--ink)}
 #days svg{width:16px;color:var(--muted)}
-footer{gap:12px;border-top:1px solid var(--line);padding:19px 25px;color:var(--muted);font-size:13px}
-footer div{min-width:0}
-footer strong{display:block;color:#c9cfd8;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-footer small{font-size:12px}
+.participant{display:flex;align-items:center;gap:2px;min-width:0}
+.participant .item{min-width:0;flex:1;padding-right:6px}
+.participant .icon{width:32px;height:32px;color:var(--muted)}
+.participant .icon[aria-pressed=true]{color:var(--accent);background:var(--accent-bg)}
+.participant .icon svg{width:16px;height:16px}
+.participant.gone .who{color:var(--muted)}
+.participant.gone .avatar{filter:grayscale(.75)}
+.tag{flex:none;font-size:10.5px;line-height:16px;padding:0 6px;border-radius:5px;background:var(--neutral-bg);color:var(--neutral);font-weight:600;letter-spacing:.2px}
+aside footer{border-top:1px solid var(--line);padding:13px 16px 14px;color:var(--muted);font-size:13px;display:grid;gap:11px}
+.place{gap:11px;padding:0 6px;min-width:0}
+.place div{min-width:0}
+.place strong{display:block;color:var(--soft);font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.place small{font-size:12px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.themes{display:grid;grid-template-columns:repeat(3,1fr);gap:2px;padding:3px;border-radius:10px;background:var(--control)}
+.themes button{font-size:12px;font-weight:550;text-align:center;padding:5px 4px;border-radius:7px;color:var(--muted)}
+.themes button:hover{color:var(--ink)}
+.themes button[aria-pressed=true]{background:var(--card);color:var(--accent);box-shadow:0 1px 3px var(--shadow)}
 header{padding:0 clamp(20px,3vw,44px);gap:16px;background:var(--bg)}
-h1{margin:0;font-size:19px;font-weight:650;letter-spacing:-.45px}
+h1{margin:0;font-size:19px;font-weight:650;letter-spacing:-.45px;white-space:nowrap}
 .line{gap:9px;min-width:0}
-.info{gap:7px;font-size:12px;font-weight:550;color:var(--mint);white-space:nowrap}
-.info:before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%;box-shadow:0 0 0 4px #63e1be10}
-.info.wait{color:#efbd78}
+.info{gap:7px;font-size:12px;font-weight:550;color:var(--accent);white-space:nowrap}
+.info:before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%;box-shadow:0 0 0 4px color-mix(in srgb,currentColor 9%,transparent)}
+.info.wait{color:var(--warn)}
 .tools{margin-left:auto;gap:10px}
-.search{width:clamp(226px,22vw,320px);border-radius:10px;border:1px solid #30343c;background:#191c22;color:var(--muted);padding:8px 11px;gap:9px}
-.search:focus-within{border-color:var(--mint)}
+.search{width:clamp(226px,22vw,320px);border-radius:10px;border:1px solid var(--line-2);background:var(--card);color:var(--muted);padding:8px 11px;gap:9px}
+.search:focus-within{border-color:var(--accent)}
 .search svg{width:17px;height:17px}
 .search input{min-width:0;width:100%;font-size:13px;line-height:20px;background:none;color:var(--ink);border:none;padding:0;outline:none}
-.search input::placeholder{color:#9aa1ae}
-kbd{font:12px/17px ui-monospace,monospace;border:1px solid #393e47;padding:0 5px;border-radius:4px}
+.search input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
+kbd{font-size:12px;line-height:17px;border:1px solid var(--line-2);padding:0 5px;border-radius:4px}
 .search:focus-within kbd,.search:has(input:not(:placeholder-shown)) kbd{display:none}
-.icon{min-width:34px;height:34px;border-radius:8px;display:grid;place-items:center;color:#b4bbc6}
-#status{font-size:13px;color:var(--muted);padding:10px var(--pad);justify-content:space-between;border-bottom:1px solid var(--line);gap:10px}
-#status button{color:var(--mint);white-space:nowrap}
+.icon{min-width:34px;height:34px;border-radius:8px;display:grid;place-items:center;color:var(--soft)}
+#status{font-size:13px;color:var(--muted);padding:9px var(--pad);justify-content:space-between;border-bottom:1px solid var(--line);gap:10px}
+#status button{color:var(--accent);white-space:nowrap;font-weight:550}
 #status span{overflow-wrap:anywhere}
-#warning{padding:8px 15px;font-size:13px;text-align:center;color:#f1c587;background:#362c22}
-#scroll{flex:1;overflow-y:auto;overflow-anchor:none;min-height:0;overscroll-behavior:contain}
+#warning{padding:8px 15px;font-size:13px;text-align:center;color:var(--warn);background:var(--warn-bg)}
+#timeline{position:relative;display:flex;flex:1;min-height:0;flex-direction:column}
+#scroll{flex:1;overflow-y:auto;overflow-anchor:none;min-height:0;overscroll-behavior:contain;scrollbar-gutter:stable}
+#scroll:focus-visible{outline-offset:-2px}
 #feed{max-width:1000px;margin:auto;padding:4px var(--pad) 1px}
-.stamp{gap:18px;color:#9da6b4;font-size:12px;letter-spacing:.14px;font-weight:550;padding:25px 0;scroll-margin-top:4px}
+.stamp{gap:18px;color:var(--muted);font-size:12px;letter-spacing:.14px;font-weight:550;padding:22px 0;scroll-margin-top:4px}
 .stamp:before,.stamp:after{content:"";height:1px;flex:1;background:var(--line)}
-article{display:grid;grid-template-columns:40px minmax(0,1fr);align-items:start;gap:14px;margin-bottom:20px;scroll-margin:16px}
-.avatar{width:40px;height:40px;display:grid;place-items:center;flex:none;border-radius:50%;font-size:15px;letter-spacing:-.3px;font-weight:700;background:var(--tint);color:var(--color);border:1px solid color-mix(in srgb,currentColor 21%,transparent)}
-.item .avatar{width:26px;height:26px;font-size:11px}
-.card{min-width:0;background:#191c22;border:1px solid #292e36;border-radius:5px 16px 16px 16px;padding:15px 20px 17px;overflow-wrap:anywhere}
-.bubble{gap:6px 9px;flex-wrap:wrap;margin-bottom:8px;font-size:13px;color:var(--muted)}
-.bubble .sender{color:var(--color);font-size:15px;font-weight:650;letter-spacing:-.15px}
-.bubble svg{width:14px;height:14px;color:#7d8796}
-.bubble time{margin-left:auto;font-size:12px;color:#959dac;font-variant-numeric:tabular-nums}
-.kind{font-size:11px;padding:2px 8px;background:#252a34;color:#bec5d2;border-radius:6px;font-weight:550}
-.kind[data-kind=chegada]{color:#76deba;background:#193630}
-.kind[data-kind=despedida]{color:#edb4ac;background:#382929}
-.kind[data-kind=coordenacao]{color:#e0bf83;background:#372f24}
+article{display:grid;grid-template-columns:40px minmax(0,1fr);align-items:start;gap:14px;margin-bottom:18px;scroll-margin:16px}
+.avatar{width:40px;height:40px;display:grid;place-items:center;flex:none;border-radius:50%;font-size:15px;letter-spacing:-.3px;font-weight:700;background:var(--shade);color:var(--color);border:1px solid color-mix(in srgb,currentColor 21%,transparent)}
+.avatar.person{border-radius:9px}
+.item .avatar,.option .avatar{width:26px;height:26px;font-size:11px}
+.item .avatar.person,.option .avatar.person{border-radius:7px}
+.portrait{border-radius:50%}
+.card{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:5px 16px 16px 16px;padding:13px 18px 15px;overflow-wrap:anywhere}
+.card>*{grid-column:1/-1;min-width:0}
+.card>.head{grid-column:1}
+.card>.acts{grid-column:2}
+.head{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-height:28px}
+.sender{color:var(--color);font-size:15px;font-weight:650;letter-spacing:-.15px;overflow-wrap:anywhere}
+.sender:hover{color:var(--color);text-decoration:underline}
+.head time{margin-left:auto;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.acts{display:flex;gap:2px;align-self:start}
+.act{color:var(--muted);display:grid;place-items:center;height:28px;width:30px;border-radius:7px;font-size:14px}
+.act svg{width:16px;height:16px}
+.act:hover,.act:focus-visible{background:var(--accent-bg);color:var(--accent)}
+.act.gold{color:var(--gold)}
+.act.danger:hover,.act.danger:focus-visible{background:var(--danger-bg);color:var(--danger)}
+.sub{display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 9px;font-size:12px;color:var(--muted);margin:1px 0 9px}
+.sub code,.work code{font-size:11px;user-select:all}
+.to{display:flex;align-items:baseline;gap:5px;min-width:0}
+.to svg{width:13px;height:13px;color:var(--faint);align-self:center}
+.kind{font-size:11px;line-height:17px;padding:1px 8px;background:var(--neutral-bg);color:var(--neutral);border-radius:6px;font-weight:550;white-space:nowrap}
+.kind.chegada,.kind.forme{color:var(--accent);background:var(--accent-bg)}
+.kind.despedida{color:var(--rose);background:var(--rose-bg)}
+.kind.coordenacao{color:var(--amber);background:var(--amber-bg)}
+.kind.human{background:var(--human-bg);color:var(--human)}
+.kind.record{color:var(--violet);background:var(--violet-bg)}
+.kind.gold{color:var(--gold);background:var(--gold-bg)}
 h3{font-size:15px;font-weight:620;letter-spacing:-.1px;margin:0 0 5px}
-.body{line-height:1.6;white-space:pre-wrap;tab-size:4;color:#d0d5dd;overflow-wrap:anywhere}
-.reply,.work{display:flex;align-items:center;gap:7px;font-size:12px;color:#a7b1c0}
-.reply{width:100%;margin:0 0 10px;border-left:2px solid var(--color,#999);padding:7px 10px;background:#10121688;border-radius:2px 6px 6px 2px}
-button.reply:hover{background:#262b34;color:white}
+.body{line-height:1.6;white-space:pre-wrap;tab-size:4;color:var(--text);overflow-wrap:anywhere}
+.body a{color:var(--accent);text-underline-offset:2px}
+.body code{font-size:12.5px;background:var(--code);border:1px solid var(--line);border-radius:5px;padding:1px 5px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.block{position:relative;margin:8px 0;background:var(--code);border:1px solid var(--line);border-radius:9px;white-space:normal}
+.block pre{margin:0;padding:11px 46px 11px 13px;overflow:auto;font-size:12.5px;line-height:1.55;white-space:pre;tab-size:4;color:var(--text)}
+.block pre code{background:none;border:0;padding:0;font-size:inherit}
+.block .act{position:absolute;top:5px;right:5px;background:var(--code)}
+.reply,.work{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted)}
+.reply{width:100%;margin:0 0 9px;border-left:2px solid var(--color,var(--faint));padding:7px 10px;background:color-mix(in srgb,var(--bg) 55%,transparent);border-radius:2px 6px 6px 2px}
+button.reply:hover{background:var(--control);color:var(--ink)}
 .reply span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .reply svg,.work svg{width:15px;height:15px}
 .work{margin-top:10px;flex-wrap:wrap}
-.work code{font-size:11px;user-select:all;color:var(--muted)}
+.human .card{background:var(--mine);border-color:var(--mine-line)}
+article.forme .card{box-shadow:inset 3px 0 0 var(--accent)}
+article.pinned .card{border-color:var(--gold-line)}
 .flash .card{animation:highlight 1.8s ease-out}
-@keyframes highlight{from{border-color:var(--color);box-shadow:0 0 0 3px var(--tint)}}
-#latest{position:absolute;right:clamp(18px,3vw,46px);bottom:24px;gap:8px;color:var(--mint);font-weight:600;font-size:13px;background:#1b292a;box-shadow:0 4px 20px #0006;padding:10px 16px;border-radius:28px;border:1px solid #32534f}
-#latest:hover{background:#233738}
+@keyframes highlight{from{border-color:var(--color);box-shadow:0 0 0 3px var(--shade)}}
+.pick{accent-color:var(--fill);width:17px;height:17px;cursor:pointer;margin:0 3px 0 0}
+#latest{position:absolute;right:clamp(18px,3vw,46px);bottom:24px;gap:8px;color:var(--accent);font-weight:600;font-size:13px;background:var(--accent-bg);box-shadow:0 4px 20px var(--shadow);padding:10px 16px;border-radius:28px;border:1px solid var(--accent-line)}
+#latest:hover{border-color:var(--accent)}
 #latest svg{width:17px;height:17px}
-#latest.new{color:#102c24;background:var(--mint)}
+#latest.new{color:var(--on-fill);background:var(--fill);border-color:var(--fill)}
 .empty{text-align:center;margin:16vh auto 0;color:var(--muted);padding:0 12px;font-size:14px}
-.empty svg{color:var(--mint);width:34px;height:34px}
+.empty svg{color:var(--accent);width:34px;height:34px}
 .empty h2{font-size:19px;color:var(--ink);margin:10px 0 4px}
-@media(max-width:980px){
-  #app{grid-template-columns:226px minmax(0,1fr)}
-  nav{padding:18px 10px}
-  .item{padding:8px 9px;gap:9px;font-size:13px}
-  #feed{padding-inline:22px}
-}
-@media(max-width:760px){
-  #app{display:flex}
-  main{width:100%}
-  .mobile{display:grid!important}
-  header,.brand{height:62px}
-  header{padding:0 12px;gap:11px}
-  .brand{padding:0 18px}
-  .brand button{margin-left:auto}
-  h1{font-size:17px}
-  aside{position:fixed;inset:0 auto 0 0;z-index:3;width:min(84vw,280px);visibility:hidden}
-  #shade{position:fixed;inset:0;z-index:2;background:#0009}
-  .open aside{visibility:visible}
-  .open #shade{display:block}
-  nav{padding:18px 14px}
-  .item{font-size:14px}
-  header:not(.searching) .search,.searching> :not(.tools),kbd{display:none}
-  .searching .tools,.search{width:100%}
-  .search input{font-size:16px}
-  #feed{padding:0 13px 1px}
-  .stamp{padding:20px 0;gap:10px;font-size:11px}
-  article{grid-template-columns:minmax(0,1fr);position:relative;margin-bottom:14px}
-  .bubble:has(.binChoice) .sender{flex-basis:calc(100% - 30px)}
-  article .portrait{position:absolute;left:14px;top:13px}
-  article .avatar{width:29px;height:29px;font-size:11px}
-  .card{border-radius:14px;padding:13px 14px 15px}
-  .bubble{padding-left:38px;min-height:29px;font-size:12px;gap:3px 7px}
-  .bubble .sender{font-size:14px;flex-basis:100%;padding-right:44px}
-  .bubble time{font-size:11px;position:absolute;top:16px;right:15px}
-  .body{font-size:14px}
-  #latest{bottom:calc(16px + env(safe-area-inset-bottom))}
-}
-#timeline{position:relative;display:flex;flex:1;min-height:0;flex-direction:column}
-#scroll{scrollbar-gutter:stable}
-.pager{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;padding:5px 10px;background:#14171c;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
-.pager button,.identity{font-size:12px;color:var(--mint);font-weight:550;padding:6px 10px;border-radius:7px}
-.pager button:hover,.identity:hover{background:var(--mint-bg)}
+.pager{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;padding:5px 10px;background:var(--side);border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
+.pager button,.identity{font-size:12px;color:var(--accent);font-weight:550;padding:6px 10px;border-radius:7px}
+.pager button:hover,.identity:hover{background:var(--accent-bg);color:var(--accent)}
 #all{padding-inline:9px;gap:8px;font-size:13px}
-#more{background:#1e232b;color:#d6dce6;border:1px solid #323944}
+#more{background:var(--control);color:var(--ink);border:1px solid var(--line-2)}
+#more:hover{background:var(--control-2);color:var(--ink)}
 #newer{display:block;margin:0 auto 68px;position:relative}
-button:disabled{opacity:.55;cursor:default}
-.human .card{background:#152522;border-color:#25443e}
-.human .avatar,.avatar.person{border-radius:12px}
-.avatar.person{border-radius:8px}
-.kind.human{background:#20443c;color:#94f1d5}
-.bubble .answer{color:var(--muted);display:flex;justify-content:center;align-items:center;height:25px;width:28px;border-radius:6px}
-.bubble .answer svg{width:16px;height:16px;color:inherit}
-.bubble .answer:hover,.bubble .answer:focus-visible{background:#2b3738;color:var(--mint)}
-textarea,select{font:inherit;color:inherit}
-#composer{border-top:1px solid var(--line);padding:14px var(--pad) 18px;background:#13161b}
-#composer>div{margin:auto;max-width:calc(1000px - var(--pad) * 2)}
+#composer{border-top:1px solid var(--line);padding:12px var(--pad) 16px;background:var(--side)}
+.inner{margin:auto;max-width:calc(1000px - var(--pad) * 2)}
 #composer .row{display:flex;align-items:center;gap:6px;min-height:32px;padding:0 1px 6px}
-#clearTargets{width:28px;min-width:28px;height:28px;border-radius:50%;background:#222831;color:#b4bfce}
-#clearTargets:hover,#clearTargets:focus-visible{background:#303945;color:var(--ink)}
+#clearTargets{width:28px;min-width:28px;height:28px;border-radius:50%;background:var(--control);color:var(--soft)}
+#clearTargets:hover,#clearTargets:focus-visible{background:var(--control-2);color:var(--ink)}
 #clearTargets svg{width:16px;height:16px}
-#composer .identity{margin-left:auto;display:flex;align-items:center;gap:7px;min-width:0;color:#c8cfd9}
+#notice{color:var(--muted);font-size:12px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-left:4px}
+#composer .identity{margin-left:auto;display:flex;align-items:center;gap:7px;min-width:0;color:var(--soft);flex:none;max-width:40%}
 #composer .identity svg{width:14px;height:14px}
-#composer .identity span,#destLabel,#reference span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#composer details{position:relative;min-width:0;max-width:60%;flex:none}
-#composer summary{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;cursor:pointer}
-#composer summary::-webkit-details-marker{display:none}
-#composer summary span,#composer summary svg{color:var(--mint)}
-#composer summary svg{width:15px;height:15px}
-#composer summary:focus-visible{outline:2px solid var(--mint);outline-offset:3px;border-radius:4px}
-#replyNotice{display:block;margin:0 0 5px;color:#b5c9c5;font-size:12px}
-#recipientSearch{width:100%;border:1px solid #353b46;background:#13161b;color:var(--ink);border-radius:6px;padding:8px 10px;margin-bottom:5px;font-size:16px}
-#composer .pop{position:absolute;z-index:1;bottom:calc(100% + 9px);left:0;background:#1b2027;border-radius:12px;padding:12px;border:1px solid #353b46;width:min(320px,calc(100vw - 32px));box-shadow:0 8px 44px #0007;display:flex;flex-direction:column;overflow:auto;max-height:calc(80dvh - 100px - env(safe-area-inset-bottom))}
-#composer .pop small{color:#b4bfce;display:block;line-height:1.4;font-size:12px;padding:6px 8px 1px}
-#composer .pop label{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:14px;overflow-wrap:anywhere;border-radius:6px;padding:8px}
-#composer .pop label:hover,#composer .pop label:focus-within{background:#282f39}
-#composer .pop label:has(input:checked){background:var(--mint-bg);color:var(--mint)}
-#composer .pop label:has(input:disabled){color:var(--muted);cursor:default;background:none}
-#composer .pop label input{margin:0;accent-color:var(--mint);width:16px;height:16px;flex:none}
-.targetModes{display:grid;gap:2px;padding:2px 0 6px;border-bottom:1px solid #353b46;font-weight:600}
-#choices{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:5px 0;overflow:auto;overscroll-behavior:contain;min-height:52px;max-height:min(32dvh,300px)}
-#choices code{margin-left:auto;max-width:48%;font:12px/1.4 ui-monospace,monospace;color:#aab4bf;text-align:right}
+#whoName,#destLabel,#reference span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#dest{position:relative;min-width:0;max-width:60%;flex:none}
+#dest summary{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;cursor:pointer;border-radius:4px}
+#dest summary::-webkit-details-marker{display:none}
+#dest summary b{font-weight:550}
+#dest summary b,#dest summary svg{color:var(--accent)}
+#dest summary svg{width:15px;height:15px}
+#dest summary:focus-visible{outline-offset:3px}
+#recipientSearch{width:100%;border:1px solid var(--field);background:var(--bg);color:var(--ink);border-radius:6px;padding:8px 10px;margin-bottom:5px;font-size:16px}
+.pop,#suggest{background:var(--raise);border-radius:12px;border:1px solid var(--line-2);box-shadow:0 8px 44px var(--shadow)}
+.pop{position:absolute;z-index:3;bottom:calc(100% + 9px);left:0;padding:12px;width:min(330px,calc(100vw - 32px));display:flex;flex-direction:column;overflow:auto;max-height:calc(80dvh - 100px - env(safe-area-inset-bottom))}
+.pop small{color:var(--muted);display:block;line-height:1.4;font-size:12px;padding:6px 8px 1px}
+.pop label{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:14px;overflow-wrap:anywhere;border-radius:6px;padding:8px}
+.pop label:hover,.pop label:focus-within{background:var(--control)}
+.pop label:has(input:checked){background:var(--accent-bg);color:var(--accent)}
+.pop label:has(input:disabled){color:var(--muted);cursor:default;background:none}
+.pop label input{margin:0;accent-color:var(--fill);width:16px;height:16px;flex:none}
+.pop label.keep{border-top:1px solid var(--line-2);border-radius:0 0 6px 6px;margin-top:2px;font-size:13px;color:var(--soft)}
+.targetModes{display:grid;gap:2px;padding:2px 0 6px;border-bottom:1px solid var(--line-2);font-weight:600}
+#choices{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:5px 0;overflow:auto;overscroll-behavior:contain;min-height:52px;max-height:min(30dvh,280px)}
+#choices code,.option code{margin-left:auto;max-width:48%;font-size:12px;line-height:1.4;color:var(--muted);text-align:right}
+#choices span{min-width:0}
 @media(max-height:540px){
-  #composer .pop{display:block;overscroll-behavior:contain}
+  .pop{display:block;overscroll-behavior:contain}
   #choices{max-height:none;overflow:visible}
 }
-#reference{background:var(--mint-bg);border-left:2px solid var(--mint);color:#c5ded8;font-size:13px;padding:1px 6px 1px 10px;gap:8px;margin-bottom:8px;border-radius:3px 9px 9px 3px}
+#reference{background:var(--accent-bg);border-left:2px solid var(--accent);color:var(--text);font-size:13px;padding:1px 6px 1px 10px;gap:8px;margin-bottom:8px;border-radius:3px 9px 9px 3px;overflow:auto;max-height:14dvh}
+#reference .line{min-height:34px}
 #reference button{margin-left:auto}
-#reference svg{width:16px;color:var(--mint)}
-.writer{display:flex;align-items:flex-end;gap:10px;padding:9px 10px 9px 16px;background:#1c2027;border:1px solid #343b45;border-radius:14px}
-.writer:focus-within{border-color:#4c9684}
-textarea{min-width:0;flex:1;resize:none;line-height:23px;max-height:min(20dvh,170px);min-height:37px;padding:7px 0;background:none;outline:none;border:0}
-textarea::placeholder{color:var(--muted)}
-.primary{display:flex;gap:8px;align-items:center;justify-content:center;padding:9px 14px;font-weight:650;font-size:13px;background:var(--mint);color:#0a2920;border-radius:9px}
-.primary:hover{background:#8eeace;color:#0a2920}
+#reference svg{width:16px;color:var(--accent)}
+.field{position:relative}
+#suggest{position:absolute;z-index:2;left:0;bottom:calc(100% + 6px);width:min(340px,100%);padding:6px;display:grid;gap:2px}
+.option{display:flex;align-items:center;gap:9px;width:100%;padding:7px 8px;border-radius:7px;font-size:14px;color:var(--soft);min-width:0}
+.option span:not(.avatar){overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.option:hover{background:var(--control)}
+.option[aria-selected=true]{background:var(--accent-bg);color:var(--accent)}
+.writer{display:flex;align-items:flex-end;gap:10px;padding:9px 10px 9px 16px;background:var(--raise);border:1px solid var(--field);border-radius:14px}
+.writer:focus-within{border-color:var(--accent)}
+textarea,textarea:focus-visible{min-width:0;flex:1;resize:none;line-height:23px;max-height:min(24dvh,190px);min-height:37px;padding:7px 0;background:none;outline:none;border:0}
+.primary{display:flex;gap:8px;align-items:center;justify-content:center;padding:9px 14px;font-weight:650;font-size:13px;background:var(--fill);color:var(--on-fill);border-radius:9px}
+.primary:hover{background:var(--fill-2);color:var(--on-fill)}
 .primary svg{width:17px;height:17px;stroke-width:2}
-.error{color:#ffb19c;font-size:13px;margin:8px 0 0}
-dialog{color:var(--ink);background:#1a1e25;border:1px solid #343a43;box-shadow:0 18px 80px #0008;border-radius:16px;padding:25px;width:min(400px,91vw)}
-.participant{display:flex;align-items:center;gap:3px;min-width:0}
-.participant .item{min-width:0;flex:1;padding-right:6px}
-.participant .icon{width:32px;height:32px;color:var(--muted)}
-.participant .icon[aria-pressed=true]{color:var(--mint);background:var(--mint-bg)}
-.participant .icon svg{width:16px;height:16px}
-.sender{color:var(--color);font-weight:650;overflow-wrap:anywhere}
-.sender:hover{text-decoration:underline}
-.kind.record{color:#c9c1ff;background:#322c4c}
+.primary.danger{background:var(--danger-fill);color:var(--on-danger)}
+.error{color:var(--danger);font-size:13px;margin:8px 0 0}
+dialog{color:var(--ink);background:var(--raise);border:1px solid var(--line-2);box-shadow:0 18px 80px var(--shadow);border-radius:16px;padding:25px;width:min(400px,91vw)}
+dialog::backdrop{background:var(--veil)}
+dialog h2{margin:0 0 10px;font-size:19px;letter-spacing:-.4px;text-wrap:balance}
+dialog p{font-size:14px;color:var(--muted);margin:0 0 18px}
+dialog input{border:1px solid var(--field);background:var(--bg);border-radius:9px;padding:10px 12px;width:100%;font-size:16px}
+dialog .line{justify-content:flex-end;gap:20px;margin-top:22px;font-size:14px}
+#decision p{white-space:pre-line;overflow-wrap:anywhere}
 #profile{width:min(424px,92vw);overflow-wrap:anywhere}
 #profile .top{display:flex;align-items:center;gap:13px}
 #profile h2{margin:0;line-height:1.3}
 #profile small{color:var(--muted);font-size:13px;display:block}
 #profile .icon{margin-left:auto;align-self:flex-start}
-#facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 18px;font-size:14px;margin:20px 0 0;padding-top:18px;border-top:1px solid #343a43}
-#facts dt{color:#abb4c0}
+#facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 18px;font-size:14px;margin:20px 0 0;padding-top:18px;border-top:1px solid var(--line-2)}
+#facts dt{color:var(--muted)}
 #facts dd{margin:0}
-#editAlias{margin-top:20px;font-size:14px;border-top:1px solid #343a43;padding-top:18px}
+#editAlias{margin-top:20px;font-size:14px;border-top:1px solid var(--line-2);padding-top:18px}
 #editAlias input{margin:6px 0}
 #editAlias .line{margin-top:16px}
-dialog::backdrop{background:#06090dbf}
-dialog h2{margin:0 0 10px;font-size:19px;letter-spacing:-.4px}
-dialog p{font-size:14px;color:#b5bdc9;margin:0 0 18px}
-dialog input{border:1px solid #353e48;background:var(--bg);border-radius:9px;padding:10px 12px;width:100%;font-size:16px}
-dialog .line{justify-content:flex-end;gap:20px;margin-top:22px;font-size:14px}
-@media(max-width:980px){#composer{padding:12px 22px}}
+#manage{border-top:1px solid var(--line);margin-top:12px;padding:14px 4px 0;font-size:13px}
+#manage label{display:block;line-height:1.4;margin-bottom:8px;color:var(--muted)}
+#manage select,#manage button{border-radius:7px;background:var(--control);border:1px solid var(--line-2);padding:7px 8px}
+#manage select{flex:1;min-width:0;color:var(--ink);padding-inline:5px;font-size:12px}
+#manage button{color:var(--danger);display:grid;place-items:center;height:36px;width:36px}
+#manage button:hover{background:var(--danger-bg);color:var(--danger)}
+#clean svg{width:17px;height:17px}
+#binTools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px var(--pad);font-size:13px;border-bottom:1px solid var(--line)}
+#binTools span{color:var(--soft);margin-right:auto}
+#binTools button{display:flex;align-items:center;gap:7px;padding:8px 10px;background:var(--accent-bg);border-radius:8px;color:var(--accent);font-weight:550}
+#binTools svg{width:16px;height:16px}
+#binTools #purge{color:var(--danger);background:var(--danger-bg)}
+#binTools button:hover:not(:disabled){filter:brightness(1.12)}
+#binTools #unselect{background:none;color:var(--soft);padding:4px}
+#binTools #unselect:hover{text-decoration:underline}
+#toasts{position:fixed;z-index:7;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);display:grid;gap:8px;width:min(440px,calc(100vw - 28px));pointer-events:none}
+.toast{pointer-events:auto;cursor:pointer;background:var(--raise);color:var(--ink);border:1px solid var(--line-2);border-left:3px solid var(--accent);box-shadow:0 8px 34px var(--shadow);border-radius:10px;padding:11px 14px;font-size:13px;overflow-wrap:anywhere}
+.toast.bad{border-left-color:var(--danger)}
+@media(max-width:980px){
+  #app{grid-template-columns:230px minmax(0,1fr)}
+  nav{padding:16px 10px}
+  .item{padding:8px 9px;gap:9px;font-size:13px}
+  #feed{padding-inline:22px}
+  #composer{padding:12px 22px}
+}
 @media(max-width:760px){
+  #app{display:flex}
+  main{width:100%}
+  .mobile{display:grid!important}
+  header,.brand{height:58px}
+  header{padding:0 12px;gap:11px}
+  .brand{padding:0 18px}
+  .brand button{margin-left:auto}
+  h1{font-size:17px}
+  aside{position:fixed;inset:0 auto 0 0;z-index:4;width:min(86vw,300px);visibility:hidden}
+  #shade{position:fixed;inset:0;z-index:3;background:var(--veil)}
+  .open aside{visibility:visible}
+  .open #shade{display:block}
+  nav{padding:16px 14px}
+  .item{font-size:14px;min-height:44px}
+  header:not(.searching) .search,.searching> :not(.tools),kbd{display:none}
+  .searching .tools,.search{width:100%}
+  .search input{font-size:16px}
   #scroll{scrollbar-gutter:auto}
-  #composer{padding:5px 13px calc(10px + env(safe-area-inset-bottom))}
-  #composer .row{padding-bottom:4px;min-height:36px}
-  #composer .pop label{min-height:42px}
-  #composer details{max-width:65%}
+  #feed{padding:0 12px 1px}
+  .stamp{padding:18px 0;gap:10px;font-size:11px}
+  article{grid-template-columns:minmax(0,1fr);position:relative;margin-bottom:12px}
+  article .portrait{position:absolute;left:13px;top:12px}
+  article .avatar{width:30px;height:30px;font-size:11px}
+  .card{border-radius:14px;padding:11px 13px 8px}
+  .card>.head{grid-column:1/-1;padding-left:40px;min-height:30px}
+  .sub{padding-left:40px;margin-bottom:10px}
+  .card>.work{grid-column:1;order:8;align-self:center;margin:6px 0 0}
+  .card>.acts{grid-column:2;order:9;margin:6px -7px 0 0;align-self:center}
+  .act{width:40px;height:36px}
+  .block .act{width:34px;height:30px}
+  .body{font-size:14.5px}
+  #composer{padding:5px 12px calc(10px + env(safe-area-inset-bottom))}
+  #composer .row{padding-bottom:4px;min-height:36px;flex-wrap:wrap}
+  #notice{order:5;flex-basis:100%;padding:0 0 4px}
+  .pop label{min-height:42px}
+  #dest{max-width:62%}
   #clearTargets{min-width:32px;height:32px}
   #composer .identity{padding-right:2px}
   .writer{padding:6px 7px 6px 12px;gap:6px}
   .writer textarea{font-size:16px}
   .writer .primary{padding:10px}
   .writer .primary span{display:none}
+  .option{min-height:42px}
   .pager{gap:4px;padding:3px 4px}
   #latest{bottom:14px}
-}
-article.pinned .card{border-color:#957745}
-.bubble .gold,.bubble .answer.gold{color:#f4ca80}
-.bubble .kind.gold{background:#3a3021}
-.bubble code{font:11px ui-monospace,monospace;user-select:all}
-#reference{overflow:auto;max-height:14dvh}
-#reference .line{min-height:34px}
-#manage{border-top:1px solid var(--line);margin-top:12px;padding:15px 4px 0;font-size:13px}
-#manage label{display:block;line-height:1.4;margin-bottom:8px;color:var(--muted)}
-#manage select,#manage button{border-radius:7px;background:#222730;border:1px solid #353b46;font:inherit;padding:7px 8px}
-#manage select{flex:1;min-width:0;color:var(--ink);padding-inline:5px;font-size:12px}
-#manage button{color:#ffb5a7}
-#manage button:hover{background:#432e2b}
-#manage button:disabled{opacity:.5}
-#manage #clean{display:grid;place-items:center;height:36px;width:36px}
-#clean svg{width:17px;height:17px}
-.answer.danger:hover,.answer.danger:focus-visible{background:#482b2c;color:#ffb5a7}
-#binTools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px var(--pad);font-size:13px;border-bottom:1px solid var(--line)}
-#binTools span{color:#b3bccc;margin-right:auto}
-#binTools button{display:flex;align-items:center;gap:7px;padding:8px 10px;background:var(--mint-bg);border-radius:8px;color:var(--mint)}
-#binTools svg{width:16px;height:16px}
-#binTools #purge{color:#ffb5a7;background:#402b2c}
-#binTools button:hover{filter:brightness(1.22)}
-#binTools button:disabled{opacity:.5;cursor:default}
-#binTools #unselect{background:none;color:#c3c8d2;padding:4px}
-#binTools #unselect:hover{text-decoration:underline}
-#decision .danger{background:#ffb5a7;color:#431c16}
-#decision p{white-space:pre-line;overflow-wrap:anywhere}
-#decision h2{text-wrap:balance}
-.binChoice{accent-color:var(--mint);width:17px;height:17px;cursor:pointer;margin:0 3px}
-@media(max-width:760px){
   #binTools{padding:10px 14px;gap:6px}
   #binTools span{flex:1 0 55%}
   #binTools button{justify-content:center;flex:1;white-space:nowrap}
   #binTools #unselect{flex:none}
 }
+@media(max-width:760px) and (max-height:540px){#notice{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
+<a class="skip" id="skipFeed" href="#scroll">Ir para a conversa</a>
+${writable ? '<a class="skip" id="skipText" href="#text">Ir para a caixa de mensagem</a>' : ''}
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
   <symbol id="chat" viewBox="0 0 24 24"><path d="M20 14a3 3 0 0 1-3 3H9l-5 4V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM8 8h8M8 12h5"/></symbol>
   <symbol id="pin" viewBox="0 0 24 24"><path d="M14 3l7 7-3 1-4 4v4l-9-9h4l4-4 1-3zM10 14l-7 7"/></symbol>
@@ -2034,6 +2127,8 @@ article.pinned .card{border-color:#957745}
   <symbol id="funnel" viewBox="0 0 24 24"><path d="M3 5h18M6 12h12m-9 7h6"/></symbol>
   <symbol id="reply" viewBox="0 0 24 24"><path d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2"/></symbol>
   <symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
+  <symbol id="bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 8H4c0-1 2-2 2-8M10 21h4"/></symbol>
 </svg>
 <div id="app">
   <div id="shade"></div>
@@ -2044,12 +2139,13 @@ article.pinned .card{border-color:#957745}
         <path stroke="currentColor" stroke-width="2.6" d="M32 12V22Q32 25 30 26v6l-6-4h-8"/>
       </svg>
       <span>AI<span>.</span>Chat</span>
-      <button id="close" class="icon mobile" aria-label="Fechar menu"><svg><use href="#x"/></svg></button>
+      <button id="close" class="icon mobile" aria-label="Fechar menu"><svg aria-hidden="true"><use href="#x"/></svg></button>
     </div>
     <nav>
-      <button class="item" id="all" aria-pressed="true"><svg><use href="#chat"/></svg><span>Todas as mensagens</span><small id="count"></small></button>
-      <button class="item" id="pins" aria-pressed="false"><svg><use href="#pin"/></svg><span>Fixadas</span><small id="pinCount"></small></button>
-      ${writable ? `<button class="item" id="trash" aria-pressed="false"><svg><use href="#bin"/></svg><span>Lixeira</span><small id="trashCount"></small></button>
+      <button class="item" id="all" aria-pressed="true"><svg aria-hidden="true"><use href="#chat"/></svg><span>Todas as mensagens</span><small id="count"></small></button>
+      <button class="item" id="mine" aria-pressed="false" hidden><svg aria-hidden="true"><use href="#bell"/></svg><span>Para você</span><small id="mineCount"></small></button>
+      <button class="item" id="pins" aria-pressed="false"><svg aria-hidden="true"><use href="#pin"/></svg><span>Fixadas</span><small id="pinCount"></small></button>
+      ${writable ? `<button class="item" id="trash" aria-pressed="false"><svg aria-hidden="true"><use href="#bin"/></svg><span>Lixeira</span><small id="trashCount"></small></button>
       <div id="manage">
         <label for="period">Mover para a lixeira</label>
         <div class="line">
@@ -2058,7 +2154,7 @@ article.pinned .card{border-color:#957745}
             <option value="168">Mais de 7 dias</option><option value="720">Mais de 30 dias</option>
             <option value="all">Todas as mensagens</option>
           </select>
-          <button id="clean" title="Mover para a lixeira" aria-label="Mover para a lixeira"><svg><use href="#bin"/></svg></button>
+          <button id="clean" title="Mover para a lixeira" aria-label="Mover para a lixeira"><svg aria-hidden="true"><use href="#bin"/></svg></button>
         </div>
       </div>` : ''}
       <h2>Sessões</h2>
@@ -2066,29 +2162,36 @@ article.pinned .card{border-color:#957745}
       <h2>Por data</h2>
       <div id="days"></div>
     </nav>
-    <footer><svg><use href="#${writable ? 'chat' : 'lock'}"/></svg><div><strong id="channel"></strong><small>${writable ? 'Envio habilitado' : 'Somente leitura'}</small></div></footer>
+    <footer>
+      <div class="place"><svg aria-hidden="true"><use href="#${writable ? 'chat' : 'lock'}"/></svg><div><strong id="channel"></strong><small>${mode}</small></div></div>
+      <div class="themes" role="group" aria-label="Tema">
+        <button id="themeAuto" aria-pressed="true" title="Acompanha o tema do sistema">Sistema</button>
+        <button id="themeLight" aria-pressed="false">Claro</button>
+        <button id="themeDark" aria-pressed="false">Escuro</button>
+      </div>
+    </footer>
   </aside>
-  <main>
-    <header>
-      <button class="icon mobile" id="menu" aria-label="Abrir menu" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
-      <h1>Conversa</h1>
+  <main id="main">
+    <header id="top">
+      <button class="icon mobile" id="menu" aria-label="Abrir menu" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+      <h1 id="title">Conversa</h1>
       <span class="info wait" role="status" id="live">Conectando</span>
       <div class="tools">
         <label class="search">
-          <svg><use href="#search"/></svg>
+          <svg aria-hidden="true"><use href="#search"/></svg>
           <input type="search" id="query" aria-label="Buscar mensagens" placeholder="Buscar mensagens" autocomplete="off" maxlength="240">
           <kbd>/</kbd>
         </label>
-        <button id="find" class="icon mobile" aria-label="Buscar mensagens"><svg><use href="#search"/></svg></button>
+        <button id="find" class="icon mobile" aria-label="Buscar mensagens"><svg aria-hidden="true"><use id="findIcon" href="#search"/></svg></button>
       </div>
     </header>
     <div id="warning" role="status" hidden></div>
-    <div id="status" class="line" hidden><span></span><button id="clear">Limpar filtros</button></div>
+    <div id="status" class="line" hidden><span id="summary"></span><button id="clear">Limpar filtros</button></div>
     ${writable ? `<div id="binTools" hidden>
       <span id="selection" aria-live="polite"></span>
       <button id="unselect" hidden>Desmarcar</button>
-      <button id="recover"><svg><use href="#restore"/></svg><b></b></button>
-      <button id="purge"><svg><use href="#bin"/></svg><b></b></button>
+      <button id="recover"><svg aria-hidden="true"><use href="#restore"/></svg><b id="recoverLabel"></b></button>
+      <button id="purge"><svg aria-hidden="true"><use href="#bin"/></svg><b id="purgeLabel"></b></button>
     </div>` : ''}
     <div id="timeline">
       <div class="pager" id="pager" hidden>
@@ -2096,26 +2199,26 @@ article.pinned .card{border-color:#957745}
         <button id="more">Carregar mais</button>
         <button id="loadAll">Carregar todas</button>
       </div>
-    <div id="scroll" tabindex="0" aria-label="Histórico de mensagens">
-      <div id="feed"></div>
-      <button class="primary" id="newer" hidden>Ver mais recentes</button>
-    </div>
-    <button id="latest" hidden class="notice"><svg viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg><span aria-live="polite"></span></button>
+      <div id="scroll" tabindex="0" aria-label="Histórico de mensagens">
+        <div id="feed"></div>
+        <button class="primary" id="newer" hidden>Ver mais recentes</button>
+      </div>
+      <button id="latest" hidden class="notice"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-7-7 7 7 7-7"/></svg><span id="latestLabel" aria-live="polite"></span></button>
     </div>
     ${composer}
   </main>
 </div>
-${writable ? `<dialog id="decision" aria-labelledby="decisionTitle" aria-describedby="scope">
+<dialog id="decision" aria-labelledby="decisionTitle" aria-describedby="scope">
   <h2 id="decisionTitle"></h2>
   <p id="scope"></p>
   <div class="line">
     <button id="cancelAction" autofocus>Cancelar</button>
     <button class="primary" id="apply"></button>
   </div>
-</dialog>` : ''}
+</dialog>
 <dialog id="profile" aria-labelledby="profileName">
   <div class="top"><div id="portrait"></div><div><h2 id="profileName"></h2><small id="profileHint"></small></div>
-    <button id="closeProfile" class="icon" aria-label="Fechar ficha" autofocus><svg><use href="#x"/></svg></button>
+    <button id="closeProfile" class="icon" aria-label="Fechar ficha" autofocus><svg aria-hidden="true"><use href="#x"/></svg></button>
   </div>
   <dl id="facts"></dl>
   ${writable ? `<form id="editAlias" hidden>
@@ -2126,7 +2229,9 @@ ${writable ? `<dialog id="decision" aria-labelledby="decisionTitle" aria-describ
     <div class="line"><button type="button" id="removeAlias">Usar nome original</button><button class="primary">Salvar</button></div>
   </form>` : ''}
 </dialog>
-<script nonce="${nonce}">(${client})(${pageSize}, "${instance}");</script>
+${identity}
+<div id="toasts"></div>
+<script nonce="${nonce}">(${client})(${pageSize}, "${instance}", "${key}");</script>
 </body>
 </html>
 `;
@@ -2134,22 +2239,34 @@ ${writable ? `<dialog id="decision" aria-labelledby="decisionTitle" aria-describ
 
 
 // O texto de mensagens e nomes é sempre inserido como texto, nunca como HTML.
-function client(batch, instance) {
+function client(batch, instance, place) {
   const $ = selector => document.querySelector(selector);
+  const root = document.documentElement;
   const feed = $('#feed'), scroll = $('#scroll'), query = $('#query'), latest = $('#latest');
+  const composer = $('#composer'), decision = $('#decision'), profile = $('#profile'), editor = $('#editAlias');
   const shortDay = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short', year: 'numeric' });
   const fullDay = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'full' });
-  const hues = [263, 161, 205, 32, 342, 71, 188, 301, 100];
-  const colors = new Map();
-  const composer = $('#composer');
-  const recipients = new Set();
-  let authors = new Map(), archived = new Map(), selected = '', term = '';
-  let view = { messages: [], start: 0, total: 0, revision: 0 };
-  let everything = false, pending = 0, loading, searchTimer, retryTimer, lastTop = 0;
-  const responding = new Map();
-  const checked = new Set();
-  let display = '', showPinned = false, inTrash = false;
+  const briefDay = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short' });
   const localDay = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short' });
+  const recipients = new Set(), responding = new Map(), checked = new Set();
+  const cards = new Map(), stamps = new Map(), rows = new Map(), dates = new Map(), marks = new Map();
+  let authors = new Map(), archived = new Map(), selected = '', term = '', mode = '';
+  let view = { messages: [], start: 0, total: 0, revision: 0 };
+  let everything = false, pending = 0, unseen = 0, loading, searchTimer, retryTimer, lastTop = 0, tabbed = 0;
+  let display = '', channel, source, reconnectTimer, watchdog, away = null, boxes = [];
+  const trouble = { stale: '', fetch: '', silent: '' };
+
+  // Sem armazenamento no navegador, cada escolha vale até a página fechar.
+  function stored(key, tab) {
+    try { return (tab ? sessionStorage : localStorage).getItem(key) || ''; } catch { return ''; }
+  }
+  function store(key, value, tab) {
+    try {
+      const area = tab ? sessionStorage : localStorage;
+      if (value) area.setItem(key, value);
+      else area.removeItem(key);
+    } catch { /* Navegador com armazenamento desativado. */ }
+  }
 
   function element(tag, cls, text) {
     const el = document.createElement(tag);
@@ -2167,39 +2284,106 @@ function client(batch, instance) {
     return svg;
   }
 
+  // Troca só o que mudou. Quem lê, seleciona um trecho ou navega pelo teclado não perde o lugar.
+  function sync(parent, nodes) {
+    let cursor = parent.firstChild;
+    for (const node of nodes) {
+      if (node === cursor) cursor = cursor.nextSibling;
+      else parent.insertBefore(node, cursor);
+    }
+    while (cursor) {
+      const next = cursor.nextSibling;
+      cursor.remove();
+      cursor = next;
+    }
+  }
+
+  function toast(text, bad) {
+    const line = element('div', bad ? 'toast bad' : 'toast', text);
+    line.setAttribute('role', bad ? 'alert' : 'status');
+    line.onclick = () => line.remove();
+    $('#toasts').append(line);
+    setTimeout(() => line.remove(), bad ? 9000 : 3500);
+  }
+
+  // Uma só janela de confirmação para todas as ações da página.
+  function ask({ title, text, action, danger }) {
+    const apply = $('#apply');
+    return new Promise(resolve => {
+      $('#decisionTitle').textContent = title;
+      $('#scope').textContent = text;
+      $('#cancelAction').textContent = action ? 'Cancelar' : 'Fechar';
+      apply.textContent = action || '';
+      apply.hidden = !action;
+      apply.classList.toggle('danger', Boolean(danger));
+      decision.returnValue = '';
+      decision.onclose = () => resolve(decision.returnValue === 'ok');
+      apply.onclick = () => decision.close('ok');
+      if (!decision.open) decision.showModal();
+    });
+  }
+  $('#cancelAction').onclick = () => decision.close('');
+
+  const themes = { '': $('#themeAuto'), light: $('#themeLight'), dark: $('#themeDark') };
+  const light = window.matchMedia('(prefers-color-scheme: light)');
+  let themeChoice = stored('ai-chat.theme');
+  function theme(choice) {
+    if (choice !== undefined) store('ai-chat.theme', themeChoice = choice);
+    if (!(themeChoice in themes)) themeChoice = '';
+    const name = themeChoice || (light.matches ? 'light' : 'dark');
+    root.dataset.theme = name;
+    $('#themeColor').content = $('#themeColor').dataset[name];
+    for (const [key, button] of Object.entries(themes)) button.setAttribute('aria-pressed', key === themeChoice);
+  }
+  for (const [key, button] of Object.entries(themes)) button.onclick = () => theme(key);
+  light.addEventListener('change', () => theme());
+  theme();
+
   const upper = str => str.charAt(0).toUpperCase() + str.slice(1);
   const record = '[Só registro] ';
   const heading = msg => msg.subject.startsWith(record) ? msg.subject.slice(record.length) : msg.subject;
   const date = day => new Date(day + 'T12:00:00');
   const dayText = (day, format) => isNaN(date(day)) ? day : upper(format.format(date(day)));
-  const types = new Map([['chegada','Chegada'], ['despedida','Despedida'], ['coordenacao','Coordenação']]);
+  const clock = utc => new Date(utc).toLocaleString('pt-BR');
+  const types = new Map([['chegada', 'Chegada'], ['despedida', 'Despedida'], ['coordenacao', 'Coordenação']]);
+  const plain = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const slug = text => plain(text).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const myId = () => display ? 'humano-' + slug(display) : '';
   const participant = id => authors.get(id) || archived.get(id);
   const nameFor = id => participant(id)?.label || id;
+  const plural = (count, one, many) => count === 1 ? '1 ' + one : count + ' ' + many;
 
-  function author(person) {
-    const { id, index, human, tool, provider, model } = person;
-    const display = person.alias || person.display;
-    const initials = display.split(/[-\s]+/).slice(0, 2).map(s => Array.from(s)[0]).join('').toUpperCase();
-    if (!colors.has(id)) colors.set(id, hues[index] ?? (index * 137.51) % 360);
-    const detail = human ? 'Humano' : [tool, provider, model].join(' · ');
-    return { ...person, label: display, initials, hue: human ? 158 : colors.get(id), detail };
+  function ago(utc) {
+    const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(utc)) / 60000));
+    if (minutes < 1) return 'agora';
+    if (minutes < 60) return minutes + ' min';
+    if (minutes < 1440) return Math.floor(minutes / 60) + ' h';
+    if (minutes < 10080) return Math.floor(minutes / 1440) + ' d';
+    return briefDay.format(new Date(utc)).replace(' de ', ' ');
   }
 
-  function color(el, id) {
-    const { hue } = participant(id) || { hue: 200 };
-    el.style.setProperty('--color', `hsl(${hue} 83% 76%)`);
-    el.style.setProperty('--tint', `hsl(${hue} 35% 22%)`);
+  // A cor vem do próprio ID: a mesma sessão mantém a cor depois de uma limpeza e em qualquer navegador.
+  function author(person) {
+    const label = person.alias || person.display;
+    const words = label.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    const initials = words.slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase() || '?';
+    const detail = person.human ? 'Humano' : [person.tool, person.provider, person.model].join(' · ');
+    const state = person.human ? '' : person.type === 'despedida' ? 'saiu' : person.record ? 'só registra' : '';
+    return { ...person, label, initials, detail, state, hue: person.human ? 158 : parseInt(person.id, 16) % 360 };
+  }
+
+  function tint(el, id) {
+    el.classList.add('hue');
+    el.style.setProperty('--hue', participant(id)?.hue ?? 210);
+    return el;
   }
 
   function avatar(id) {
     const el = element('span', participant(id)?.human ? 'avatar person' : 'avatar', participant(id)?.initials || '?');
-    el.title = id;
     el.setAttribute('aria-hidden', 'true');
-    color(el, id);
-    return el;
+    return tint(el, id);
   }
 
-  const profile = $('#profile'), editor = $('#editAlias');
   $('#closeProfile').onclick = () => profile.close();
   function showProfile(id) {
     const info = participant(id);
@@ -2218,7 +2402,9 @@ function client(batch, instance) {
       fact('Modelo', info.model);
     }
     fact('Mensagens', info.count);
-    fact('Última mensagem', new Date(info.last).toLocaleString('pt-BR'));
+    fact('Última mensagem', clock(info.last));
+    if (info.state === 'saiu') fact('Situação', 'Despediu-se do canal.');
+    if (info.state === 'só registra') fact('Situação', 'Publica sem acompanhar o canal.');
     if (editor) {
       editor.hidden = info.human;
       if (!info.human) {
@@ -2243,53 +2429,137 @@ function client(batch, instance) {
     profile.showModal();
   }
 
-  function messageCard(msg) {
-    const row = element('article', msg.human ? 'human' : '');
+  async function copy(text, what) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(what + ' na área de transferência.');
+    } catch {
+      toast('O navegador não permitiu copiar. Selecione o texto e copie pelo teclado.', true);
+    }
+  }
+
+  function codeBlock(code) {
+    const box = element('div', 'block'), pre = element('pre'), button = element('button', 'act');
+    pre.append(element('code', '', code));
+    button.type = 'button';
+    button.title = 'Copiar o trecho';
+    button.setAttribute('aria-label', button.title);
+    button.append(icon('copy'));
+    button.onclick = () => copy(code, 'Trecho copiado');
+    box.append(pre, button);
+    return box;
+  }
+
+  // Um link nunca leva a pontuação que o cerca. Parênteses só ficam quando abrem dentro dele.
+  function address(url) {
+    const count = mark => url.split(mark).length - 1;
+    for (;;) {
+      const last = url.at(-1), pair = ')]}'.indexOf(last);
+      if ('.,;:!?*_\'"'.includes(last) || (pair >= 0 && count(last) > count('([{'[pair]))) url = url.slice(0, -1);
+      else return url;
+    }
+  }
+
+  // O corpo vira texto, trechos de código e links http ou https. Nenhuma marcação é interpretada como HTML.
+  function rich(text) {
+    const parts = [];
+    function inline(part) {
+      let last = 0;
+      for (const match of part.matchAll(/`([^`\n]+)`|https?:\/\/[^\s<>"`]+/g)) {
+        const found = match[1] === undefined ? address(match[0]) : match[0];
+        if (match[1] === undefined && !/^https?:\/\/[^/]/.test(found)) continue;
+        parts.push(part.slice(last, match.index));
+        if (match[1] !== undefined) parts.push(element('code', '', match[1]));
+        else {
+          const link = element('a', '', found);
+          link.href = found;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          parts.push(link);
+        }
+        last = match.index + found.length;
+      }
+      parts.push(part.slice(last));
+    }
+    const lines = text.split('\n');
+    let open = [];
+    const flush = () => {
+      if (open.length) inline(open.join('\n'));
+      open = [];
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const fence = lines[i].match(/^ {0,3}(`{3,}|~{3,})[^`]*$/);
+      const closing = fence && new RegExp('^ {0,3}' + fence[1][0] + '{' + fence[1].length + ',}\\s*$');
+      const end = fence ? lines.findIndex((line, j) => j > i && closing.test(line)) : -1;
+      if (end < 0) {
+        open.push(lines[i]);
+        continue;
+      }
+      flush();
+      parts.push(codeBlock(lines.slice(i + 1, end).join('\n')));
+      i = end;
+    }
+    flush();
+    return parts.filter(part => part !== '');
+  }
+
+  function messageCard(msg, forMe) {
+    const row = tint(element('article', msg.human ? 'human' : ''), msg.from);
+    const focus = new Map();
     row.id = msg.id;
     row.classList.toggle('pinned', msg.pinned);
-    color(row, msg.from);
-    const card = element('div', 'card');
-    const meta = element('div', 'bubble');
+    row.classList.toggle('forme', forMe);
+    const card = element('div', 'card'), head = element('div', 'head'), acts = element('div', 'acts'), sub = element('div', 'sub');
     const name = nameFor(msg.from);
-    const sender = element('button', 'sender', name);
+    function reach(key, control) {
+      control.dataset.card = msg.id;
+      control.dataset.act = key;
+      focus.set(key, control);
+      return control;
+    }
+    const sender = reach('sender', element('button', 'sender', name));
+    sender.type = 'button';
     sender.title = 'Ver ficha de ' + name;
     sender.onclick = () => showProfile(msg.from);
-    meta.append(sender, element('code', '', msg.from));
-    if (msg.human) meta.append(element('span', 'kind human', 'Humano'));
-    else meta.append(element('span', '', [msg.tool, msg.provider, msg.model].join(' · ')));
-    if (msg.mentions.length) {
-      const recipient = element('span', '', msg.mentions.map(nameFor).join(', '));
-      recipient.title = 'Para ' + msg.mentions.join(', ');
-      meta.append(icon('arrow'), recipient);
-    }
-    if (msg.type !== 'conversa') {
-      const kind = element('span', 'kind', types.get(msg.type));
-      kind.dataset.kind = msg.type;
-      meta.append(kind);
-    }
-    if (!msg.human && msg.subject.startsWith(record)) {
-      const badge = element('span', 'kind record', 'Só registro');
-      badge.title = 'A sessão publicou sem monitorar o canal.';
-      meta.append(badge);
-    }
-    if (msg.pinned) meta.append(element('span', 'kind gold', 'Fixada'));
+    const kind = (text, cls, title) => {
+      const badge = element('span', 'kind ' + cls, text);
+      if (title) badge.title = title;
+      head.append(badge);
+    };
+    head.append(sender);
+    if (msg.human) kind('Humano', 'human');
+    if (msg.type !== 'conversa') kind(types.get(msg.type) || msg.type, msg.type);
+    if (!msg.human && msg.subject.startsWith(record)) kind('Só registro', 'record', 'A sessão publicou sem acompanhar o canal.');
+    if (msg.pinned) kind('Fixada', 'gold', 'Toda sessão que acompanha o canal recebe as fixadas.');
+    if (forMe) kind('Para você', 'forme');
     const local = new Date(msg.utc);
     const time = element('time', '', local.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }));
     time.dateTime = msg.utc;
     time.title = local.toLocaleString('pt-BR') + ' · ' + msg.utc;
-    meta.append(time);
-    function action(label, symbol, handler) {
-      const button = element('button', 'answer');
+    head.append(time);
+
+    sub.append(element('code', '', msg.from));
+    if (!msg.human) sub.append(element('span', '', [msg.tool, msg.provider, msg.model].join(' · ')));
+    if (msg.mentions.length) {
+      const to = element('span', 'to');
+      to.title = 'Para ' + msg.mentions.join(', ');
+      to.append(icon('arrow'), element('span', '', msg.mentions.map(nameFor).join(', ')));
+      sub.append(to);
+    }
+
+    function action(key, label, symbol, handler) {
+      const button = reach(key, element('button', 'act'));
+      button.type = 'button';
       button.setAttribute('aria-label', label);
       button.title = label;
       button.append(symbol === '@' ? '@' : icon(symbol));
       button.onclick = handler;
-      meta.append(button);
+      acts.append(button);
       return button;
     }
-    if (inTrash) {
+    if (mode === 'trash') {
       if (!msg.pinned) {
-        const select = element('input', 'binChoice');
+        const select = reach('pick', element('input', 'pick'));
         select.type = 'checkbox';
         select.setAttribute('aria-label', 'Selecionar mensagem ' + msg.id);
         select.checked = checked.has(msg.id);
@@ -2298,43 +2568,76 @@ function client(batch, instance) {
           else checked.delete(msg.id);
           showSelection();
         };
-        meta.prepend(select);
-        action('Restaurar mensagem', 'restore', () => review('restore', { ids: [msg.id] }));
-        action('Excluir permanentemente', 'bin', () => review('delete', { ids: [msg.id] })).classList.add('danger');
+        head.prepend(select);
+        action('restore', 'Restaurar mensagem', 'restore', () => review('restore', { ids: [msg.id] }));
+        action('bin', 'Excluir permanentemente', 'bin', () => review('delete', { ids: [msg.id] })).classList.add('danger');
       }
     } else if (composer) {
-      action('Mencionar ' + name, '@', () => respond(msg, false));
-      action('Responder a ' + name, 'reply', () => respond(msg, true));
-      action(msg.pinned ? 'Desafixar' : 'Fixar', 'pin', () =>
+      action('at', 'Mencionar ' + name, '@', () => respond(msg, false));
+      action('reply', 'Responder a ' + name, 'reply', () => respond(msg, true));
+      action('pin', msg.pinned ? 'Desafixar' : 'Fixar e avisar todas as sessões', 'pin', () =>
         manage('/pin', { id: msg.id, pinned: !msg.pinned })).classList.toggle('gold', msg.pinned);
-      if (!msg.pinned) action('Mover para a lixeira', 'bin', () => review('move', { ids: [msg.id] })).classList.add('danger');
+      if (!msg.pinned) action('bin', 'Mover para a lixeira', 'bin', () => review('move', { ids: [msg.id] })).classList.add('danger');
     }
-    card.append(meta);
+    card.append(head, acts, sub);
     for (const target of msg.targets) {
       const reply = element(target.from ? 'button' : 'div', 'reply');
       const text = target.from ? nameFor(target.from) + ' · ' + heading(target) : 'Mensagem indisponível';
       reply.title = 'Em resposta a ' + target.id;
       reply.append(icon('reply'), element('span', '', text + ' · ' + target.id));
       if (target.from) {
-        color(reply, target.from);
-        reply.onclick = () => jump(target.id, inTrash);
+        reply.type = 'button';
+        tint(reply, target.from);
+        reply.onclick = () => jump(target.id, mode === 'trash');
+        reach('ref-' + target.id, reply);
       }
       card.append(reply);
     }
     if (!msg.human && !msg.body.replace(/\s+/g, ' ').startsWith(heading(msg))) card.append(element('h3', '', heading(msg)));
-    card.append(element('div', 'body', msg.body));
+    const body = element('div', 'body');
+    body.append(...rich(msg.body));
     const work = element('div', 'work');
     if (msg.work !== '-') work.append(icon('folder'), element('span', '', msg.work));
     work.append(element('code', '', msg.id));
-    card.append(work);
-    const portrait = element('button', 'portrait');
+    card.append(body, work);
+    const portrait = reach('portrait', element('button', 'portrait'));
+    portrait.type = 'button';
     portrait.setAttribute('aria-label', sender.title);
+    portrait.tabIndex = -1;
     portrait.append(avatar(msg.from));
     portrait.onclick = sender.onclick;
     row.append(portrait, card);
-    return row;
+    return { node: row, focus };
   }
 
+  function sessionRow(id, info) {
+    const row = element('div', info.state === 'saiu' ? 'participant gone' : 'participant');
+    const item = element('button', 'item'), when = element('small');
+    item.type = 'button';
+    item.title = 'Ver ficha de ' + info.label + ' · ' + id;
+    item.append(avatar(id), element('span', 'who', info.label));
+    if (info.state) item.append(element('span', 'tag', info.state));
+    item.append(when);
+    item.onclick = () => showProfile(id);
+    const byAuthor = element('button', 'icon');
+    byAuthor.type = 'button';
+    byAuthor.title = 'Filtrar mensagens de ' + info.label;
+    byAuthor.setAttribute('aria-label', byAuthor.title);
+    byAuthor.append(icon('funnel'));
+    byAuthor.onclick = () => filter(selected === id ? '' : id);
+    row.append(item, byAuthor);
+    return { node: row, when, byAuthor };
+  }
+
+  function timing() {
+    for (const [id, row] of rows) {
+      const info = authors.get(id);
+      if (!info) continue;
+      row.when.textContent = ago(info.last);
+      row.when.title = 'Última mensagem: ' + clock(info.last) + ' · ' + plural(info.count, 'mensagem', 'mensagens');
+      row.byAuthor.setAttribute('aria-pressed', id === selected);
+    }
+  }
 
   function navigation(data) {
     const names = new Map();
@@ -2345,121 +2648,173 @@ function client(batch, instance) {
       names.set(info.label, (names.get(info.label) || 0) + 1);
     }
     archived = new Map(data.trashPeople.map(p => [p.id, author(p)]));
+    for (const [id, info] of authors) if (names.get(info.label) > 1) info.label += ' · ' + id.slice(-6);
     if (!authors.has(selected)) selected = '';
     $('#count').textContent = data.total;
     $('#pinCount').textContent = data.pinned;
     if (composer) $('#trashCount').textContent = data.trashed;
-    $('#sessions').replaceChildren();
+    const list = [];
     for (const [id, info] of authors) {
-      if (names.get(info.label) > 1) info.label += ' · ' + id.slice(-6);
-      const item = element('button', 'item');
-      item.title = 'Ver ficha de ' + info.label + ' · ' + id;
-      item.append(avatar(id), element('span', '', info.label), element('small', '', info.count));
-      item.onclick = () => showProfile(id);
-      const byAuthor = element('button', 'icon');
-      byAuthor.title = 'Filtrar mensagens de ' + info.label;
-      byAuthor.setAttribute('aria-label', byAuthor.title);
-      byAuthor.setAttribute('aria-pressed', id === selected);
-      byAuthor.dataset.id = id;
-      byAuthor.append(icon('funnel'));
-      byAuthor.onclick = () => filter(selected === id ? '' : id);
-      const row = element('div', 'participant');
-      row.append(item, byAuthor);
-      $('#sessions').append(row);
+      const sig = [info.label, info.initials, info.state].join('\n');
+      let row = rows.get(id);
+      if (row?.sig !== sig) rows.set(id, row = { sig, ...sessionRow(id, info) });
+      list.push(row.node);
     }
-    $('#days').replaceChildren();
+    for (const id of [...rows.keys()]) if (!authors.has(id)) rows.delete(id);
+    sync($('#sessions'), list);
+    timing();
+    const days = [];
     for (const { day, count, first } of data.days) {
-      const item = element('button', 'item');
-      item.append(icon('calendar'), element('span', '', dayText(day, shortDay)), element('small', '', count));
-      item.onclick = () => jump(first);
-      $('#days').append(item);
+      let item = dates.get(day);
+      if (!item) {
+        const node = element('button', 'item'), total = element('small');
+        node.type = 'button';
+        node.append(icon('calendar'), element('span', '', dayText(day, shortDay)), total);
+        dates.set(day, item = { node, total });
+      }
+      item.total.textContent = count;
+      item.node.onclick = () => jump(first);
+      days.push(item.node);
     }
+    for (const day of [...dates.keys()]) if (!data.days.some(d => d.day === day)) dates.delete(day);
+    sync($('#days'), days);
     if (composer) { updateRecipients(); references(); }
   }
 
   const hasNewer = () => view.start + view.messages.length < view.total;
   const nearEnd = () => !hasNewer() && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
+
+  // Uma mensagem chama a pessoa quando a menciona ou responde a uma mensagem dela. A marca fica
+  // no navegador e só anda quando a conversa está à vista, no fim ou na lista Para você.
+  function attention() {
+    const mine = myId(), called = mine && channel ? channel.called?.[mine] || 0 : 0;
+    const key = 'ai-chat.seen.' + place + '.' + mine;
+    if (mine && !marks.has(key)) marks.set(key, stored(key));
+    let seen = mine ? marks.get(key) : '';
+    const watching = !document.hidden && (mode === 'mine' || (!mode && !selected && !term && nearEnd()));
+    if (mine && channel && (seen === '' || Number(seen) > called || (watching && Number(seen) !== called))) {
+      marks.set(key, seen = String(called));
+      store(key, seen);
+    }
+    unseen = mine ? Math.max(0, called - Number(seen)) : 0;
+    $('#mine').hidden = !mine;
+    $('#mineCount').textContent = unseen || called || '';
+    $('#mineCount').classList.toggle('alert', unseen > 0);
+    const news = away !== null && channel && channel.total > away;
+    const name = channel && channel.folder !== 'AI.Chat' ? 'AI.Chat · ' + channel.folder : 'AI.Chat';
+    document.title = (unseen ? '(' + unseen + ') ' : news ? '• ' : '') + name;
+    $('#favicon').href = $('#favicon').dataset[unseen ? 'alert' : 'plain'];
+  }
+
   function showLatest() {
     latest.hidden = nearEnd();
     if (latest.hidden) pending = 0;
+    attention();
     latest.classList.toggle('new', pending > 0);
-    const label = pending === 1 ? '1 nova mensagem' : pending + ' novas mensagens';
-    latest.querySelector('span').textContent = pending ? label : 'Ir para o fim';
+    const label = plural(pending, 'nova mensagem', 'novas mensagens') + (unseen ? ' · ' + unseen + ' para você' : '');
+    $('#latestLabel').textContent = pending ? label : 'Ir para o fim';
+  }
+
+  function showSelection() {
+    const count = checked.size;
+    $('#selection').textContent = count ? 'Selecionadas · ' + count : 'Toda a lixeira · ' + channel.trashed;
+    $('#unselect').hidden = !count;
+    $('#recoverLabel').textContent = count ? 'Restaurar seleção' : 'Restaurar tudo';
+    $('#purgeLabel').textContent = count ? 'Excluir seleção' : 'Esvaziar lixeira';
+    $('#recover').disabled = $('#purge').disabled = !channel.trashed;
   }
 
   function render() {
-    const filtered = Boolean(selected || term || showPinned || inTrash);
-    const content = document.createDocumentFragment();
+    const filtered = Boolean(selected || term || mode);
+    const mine = myId(), list = [], held = document.activeElement;
+    const grip = held && feed.contains(held) ? [held.dataset.card, held.dataset.act] : null;
     let day;
     for (const msg of view.messages) {
-      msg.day = localDay.format(new Date(msg.utc));
-      if (day !== msg.day) {
-        day = msg.day;
-        const stamp = element('div', 'stamp', dayText(day, fullDay));
-        stamp.id = 'day-' + day;
-        content.append(stamp);
+      const local = localDay.format(new Date(msg.utc));
+      if (day !== local) {
+        day = local;
+        if (!stamps.has(day)) {
+          const stamp = element('div', 'stamp', dayText(day, fullDay));
+          stamp.id = 'day-' + day;
+          stamps.set(day, stamp);
+        }
+        list.push(stamps.get(day));
       }
-      content.append(messageCard(msg));
+      const forMe = Boolean(mine) && msg.from !== mine && (msg.mentions.includes(mine) || msg.targets.some(t => t.from === mine));
+      const people = [msg.from, ...msg.mentions, ...msg.targets.map(t => t.from || '')];
+      const sig = JSON.stringify([msg, mode === 'trash', forMe, people.map(nameFor), participant(msg.from)?.initials]);
+      let card = cards.get(msg.id);
+      if (card?.sig !== sig) cards.set(msg.id, card = { sig, ...messageCard(msg, forMe) });
+      list.push(card.node);
     }
+    const shown = new Set(view.messages.map(msg => msg.id));
+    for (const id of [...cards.keys()]) if (!shown.has(id)) cards.delete(id);
+    for (const [key, stamp] of [...stamps]) if (!list.includes(stamp)) stamps.delete(key);
     if (!view.messages.length) {
+      const empty = mode === 'trash' && !term ? ['Lixeira vazia', 'As mensagens movidas para a lixeira aparecerão aqui.']
+        : mode === 'mine' && !term ? ['Nada para você ainda', 'As mensagens que mencionam você ou respondem às suas aparecerão aqui.']
+          : filtered ? ['Nenhum resultado', 'Tente outra busca ou limpe os filtros.']
+            : ['Nenhuma mensagem ainda', 'As novas mensagens aparecerão aqui.'];
       const box = element('div', 'empty');
-      box.append(icon(filtered ? 'search' : 'chat'),
-        element('h2', '', inTrash && !term ? 'Lixeira vazia' : filtered ? 'Nenhum resultado' : 'Nenhuma mensagem ainda'),
-        inTrash && !term ? 'As mensagens movidas para a lixeira aparecerão aqui.' :
-          filtered ? 'Tente outra busca ou limpe os filtros.' : 'As novas mensagens aparecerão aqui.');
-      content.append(box);
+      box.append(icon(filtered ? 'search' : 'chat'), element('h2', '', empty[0]), empty[1]);
+      list.push(box);
     }
-    $('#all').setAttribute('aria-pressed', !selected && !inTrash && !showPinned);
-    $('#pins').setAttribute('aria-pressed', showPinned);
-    $('h1').textContent = inTrash ? 'Lixeira' : showPinned ? 'Fixadas' : 'Conversa';
+    $('#all').setAttribute('aria-pressed', !selected && !mode);
+    $('#pins').setAttribute('aria-pressed', mode === 'pinned');
+    $('#mine').setAttribute('aria-pressed', mode === 'mine');
+    $('#title').textContent = { trash: 'Lixeira', pinned: 'Fixadas', mine: 'Para você' }[mode] || 'Conversa';
     if (composer) {
-      composer.hidden = inTrash;
-      $('#trash').setAttribute('aria-pressed', inTrash);
-      $('#manage').hidden = inTrash;
-      $('#binTools').hidden = !inTrash;
-      if (inTrash) {
-        const visible = new Set(view.messages.filter(m => !m.pinned).map(m => m.id));
-        for (const id of checked) if (!visible.has(id)) checked.delete(id);
-        showSelection();
-      }
+      composer.hidden = mode === 'trash';
+      $('#trash').setAttribute('aria-pressed', mode === 'trash');
+      $('#manage').hidden = mode === 'trash';
+      $('#binTools').hidden = mode !== 'trash';
+      if (mode === 'trash') showSelection();
     }
-    for (const item of $('#sessions').querySelectorAll('[data-id]')) item.setAttribute('aria-pressed', item.dataset.id === selected);
-    $('#status').hidden = !filtered || (inTrash && !term);
-    $('#status span').textContent = (selected ? nameFor(selected) + ' · ' : '') +
-      (view.total === 1 ? '1 mensagem' : view.total + ' mensagens');
+    timing();
+    $('#status').hidden = !filtered || (mode === 'trash' && !term);
+    $('#summary').textContent = (selected ? nameFor(selected) + ' · ' : '') + plural(view.total, 'mensagem', 'mensagens');
     $('#pager').hidden = view.total === view.messages.length && !everything;
     $('#loaded').textContent = `${view.messages.length} de ${view.total}`;
     $('#more').hidden = !view.start;
     $('#loadAll').textContent = everything ? 'Voltar à paginação' : 'Carregar todas';
     $('#loadAll').hidden = !everything && view.messages.length === view.total;
     $('#newer').hidden = !hasNewer();
-    feed.replaceChildren(content);
+    sync(feed, list);
+    // Um cartão refeito devolve o foco ao mesmo controle, como o botão de fixar depois de fixar.
+    if (grip && !feed.contains(held)) cards.get(grip[0])?.focus.get(grip[1])?.focus({ preventScroll: true });
   }
 
   function focusMessage(id) {
-    const row = document.getElementById(id);
+    const row = cards.get(id)?.node;
     if (!row) return;
     row.scrollIntoView({ block: 'start' });
-    if (row.matches('article')) {
-      row.classList.add('flash');
-      setTimeout(() => row.classList.remove('flash'), 1800);
-    }
+    row.classList.add('flash');
+    setTimeout(() => row.classList.remove('flash'), 1800);
+  }
+
+  function banner() {
+    const text = trouble.stale || trouble.fetch || trouble.silent || channel?.warning || '';
+    $('#warning').hidden = !text;
+    $('#warning').textContent = text;
   }
 
   // A janela normalmente contém até três lotes. A borda oposta é recuperada
   // pelo cursor quando a pessoa inverte o sentido da rolagem.
-  async function load(mode = 'tail', target = '') {
+  async function load(kind = 'tail', target = '') {
+    if (trouble.stale) return;
     clearTimeout(retryTimer);
     loading?.abort();
     const request = loading = new AbortController();
-    const old = view.messages;
+    const slow = setTimeout(() => request.abort(), 20000);
+    const old = view.messages, revision = view.revision;
     const params = new URLSearchParams({ q: term, from: selected });
-    if (inTrash) params.set('trash', '1');
-    if (showPinned) params.set('pinned', '1');
-    if (mode === 'before') params.set('before', old[0].id);
-    if (mode === 'after' || mode === 'append') params.set('after', old.at(-1).id);
-    if (mode === 'jump') params.set('at', target);
-    if (mode === 'refresh') {
+    if (mode === 'trash') params.set('trash', '1');
+    if (mode === 'pinned') params.set('pinned', '1');
+    if (mode === 'mine') params.set('to', myId());
+    if (kind === 'before') params.set('before', old[0].id);
+    if (kind === 'after' || kind === 'append') params.set('after', old.at(-1).id);
+    if (kind === 'jump') params.set('at', target);
+    if (kind === 'refresh') {
       params.set('limit', old.length);
       if (old.length && !nearEnd() && !everything) params.set('at', old[0].id);
     }
@@ -2470,45 +2825,52 @@ function client(batch, instance) {
       if (!response.ok) throw new Error('Falha ao consultar a conversa.');
       const page = await response.json();
       if (loading !== request) return;
-      const live = mode === 'append' || mode === 'refresh';
+      const live = kind === 'append' || kind === 'refresh';
       const follow = live && nearEnd();
       const prevCount = view.total;
       const edge = scroll.getBoundingClientRect().top;
-      const anchor = !follow && mode !== 'tail' && [...feed.querySelectorAll('article')]
-        .find(el => el.getBoundingClientRect().bottom > edge);
+      // A âncora é a primeira mensagem à vista, na ordem em que a tela mostra as mensagens.
+      const anchor = !follow && kind !== 'tail' && old.map(msg => cards.get(msg.id)?.node)
+        .find(el => el && el.getBoundingClientRect().bottom > edge);
       const top = anchor && anchor.getBoundingClientRect().top;
       const limit = batch * 3;
-      if (mode === 'before') {
+      const merged = kind === 'before' || kind === 'after' || kind === 'append';
+      if (kind === 'before') {
         page.messages = [...page.messages, ...old].slice(0, limit);
-      } else if (mode === 'after' || mode === 'append') {
+      } else if (merged) {
         if (follow && page.start + page.messages.length < page.total) return load('tail');
         const joined = [...old, ...page.messages];
         const trim = everything || (live && !follow) ? 0 : Math.max(0, joined.length - limit);
         page.start += trim - old.length;
         page.messages = everything ? joined : joined.slice(trim, trim + limit);
       }
+      // A parte que já estava na tela continua na revisão em que foi lida. Se o servidor já
+      // está adiante, uma fixação ou uma limpeza pode ter mudado essa parte: a conferência vem a seguir.
+      const expected = kind === 'append' ? revision + 1 : revision;
+      const behind = merged && page.revision > expected;
+      if (behind) page.revision = expected;
       view = page;
-      if (live && !follow) pending = Math.max(0, pending + view.total - prevCount);
-      if (mode === 'tail' || mode === 'jump') pending = 0;
+      if (live && !follow && channel.append) pending = Math.max(0, pending + view.total - prevCount);
+      if (kind === 'tail' || kind === 'jump') pending = 0;
       render();
-      if (mode === 'tail' || follow) scroll.scrollTop = scroll.scrollHeight;
-      else if (mode === 'jump') focusMessage(target);
+      if (kind === 'tail' || follow) scroll.scrollTop = scroll.scrollHeight;
+      else if (kind === 'jump') focusMessage(target);
       else if (anchor) {
-        const current = document.getElementById(anchor.id);
+        const current = cards.get(anchor.id)?.node;
         if (current) scroll.scrollTop += current.getBoundingClientRect().top - top;
       }
       lastTop = scroll.scrollTop;
+      trouble.fetch = '';
       showLatest();
-      $('#warning').hidden = !channel.warning;
-      $('#warning').textContent = channel.warning;
-      if (channel.revision > view.revision) return load('refresh');
+      banner();
+      if (behind || channel.revision > view.revision) return load('refresh');
     } catch (error) {
-      if (error.name !== 'AbortError') {
-        $('#warning').textContent = 'Conexão interrompida. Tentando novamente…';
-        retryTimer = setTimeout(() => load(mode, target), 2500);
-        $('#warning').hidden = false;
-      }
+      if (loading !== request) return;
+      trouble.fetch = 'A conversa não respondeu. Tentando novamente…';
+      banner();
+      retryTimer = setTimeout(() => load(kind === 'tail' || kind === 'jump' ? kind : 'refresh', target), 2500);
     } finally {
+      clearTimeout(slow);
       if (loading === request) loading = null;
     }
   }
@@ -2516,30 +2878,30 @@ function client(batch, instance) {
   function menu(open) {
     $('#app').classList.toggle('open', open);
     $('#menu').setAttribute('aria-expanded', open);
-    $('main').inert = open;
+    $('#main').inert = open;
     if (open) $('#close').focus();
   }
 
   function search(open) {
-    $('header').classList.toggle('searching', open);
-    $('#find use').setAttribute('href', open ? '#x' : '#search');
+    $('#top').classList.toggle('searching', open);
+    $('#findIcon').setAttribute('href', open ? '#x' : '#search');
     $('#find').setAttribute('aria-label', open ? 'Fechar busca' : 'Buscar mensagens');
     if (open) query.focus();
     else query.blur();
   }
 
-  function filter(id = '', mode = '') {
-    inTrash = mode === 'trash';
-    showPinned = mode === 'pinned';
+  // A seleção da lixeira acompanha a pessoa entre páginas e buscas. Só a troca de lista a desfaz.
+  function filter(id = '', kind = '') {
+    mode = kind;
     selected = id;
     query.value = '';
+    checked.clear();
     menu(false);
     search(false);
     reset();
   }
 
   function reset() {
-    checked.clear();
     clearTimeout(searchTimer);
     term = query.value.trim();
     everything = false;
@@ -2548,14 +2910,14 @@ function client(batch, instance) {
 
   function jump(target, keepTrash = false) {
     menu(false);
-    if (document.getElementById(target)) {
+    if (cards.has(target)) {
       focusMessage(target);
       lastTop = scroll.scrollTop;
       return;
     }
     clearTimeout(searchTimer);
-    inTrash = keepTrash;
-    showPinned = false;
+    if (!keepTrash) checked.clear();
+    mode = keepTrash ? 'trash' : '';
     selected = term = query.value = '';
     everything = false;
     search(false);
@@ -2564,21 +2926,30 @@ function client(batch, instance) {
 
   $('#more').onclick = () => load('before');
   $('#newer').onclick = () => load('after');
-  $('#loadAll').onclick = () => {
+  $('#loadAll').onclick = async () => {
     if (everything) return reset();
-    if (view.total > batch * 3 &&
-        !confirm(`Carregar todas as ${view.total} mensagens? Isso pode consumir bastante memória nesta aba.`)) return;
+    if (view.total > batch * 3 && !await ask({
+      title: 'Carregar todas as ' + view.total + ' mensagens?',
+      text: 'A página pode ficar lenta e consumir bastante memória nesta aba.', action: 'Carregar todas'
+    })) return;
     everything = true;
     load('refresh');
   };
-  $('#all').onclick = $('#clear').onclick = () => filter();
+  $('#all').onclick = () => filter();
+  $('#clear').onclick = () => filter('', mode === 'trash' ? 'trash' : '');
   $('#pins').onclick = () => filter('', 'pinned');
+  $('#mine').onclick = () => filter('', 'mine');
   if (composer) $('#trash').onclick = () => filter('', 'trash');
   $('#menu').onclick = () => menu(true);
   $('#close').onclick = $('#shade').onclick = () => menu(false);
+  $('#skipFeed').onclick = event => {
+    event.preventDefault();
+    scroll.focus();
+  };
   $('#find').onclick = () => {
-    if (!$('header').classList.contains('searching')) return search(true);
+    if (!$('#top').classList.contains('searching')) return search(true);
     search(false);
+    if (!query.value) return;
     query.value = '';
     reset();
   };
@@ -2590,11 +2961,12 @@ function client(batch, instance) {
     if (hasNewer()) return load();
     scroll.scrollTop = scroll.scrollHeight;
   };
+  // O foco do teclado também rola a lista. Só a rolagem da própria pessoa busca páginas vizinhas.
   scroll.onscroll = () => {
     const delta = scroll.scrollTop - lastTop;
     lastTop = scroll.scrollTop;
     showLatest();
-    if (loading || everything || !view.messages.length) return;
+    if (loading || everything || !view.messages.length || Date.now() - tabbed < 600) return;
     if (delta < 0 && lastTop < 100 && view.start) load('before');
     if (delta > 0 && scroll.scrollHeight - lastTop - scroll.clientHeight < 100 && hasNewer()) load('after');
   };
@@ -2603,8 +2975,10 @@ function client(batch, instance) {
     showLatest();
   };
   document.onkeydown = event => {
-    if ($('dialog[open]') || event.target.matches('textarea, #display, #recipientSearch')) return;
-    if (event.key === '/' && event.target !== query && !event.metaKey && !event.ctrlKey) {
+    if (event.key === 'Tab') tabbed = Date.now();
+    const at = event.target;
+    if (decision.open || profile.open || $('#identity')?.open || at.id === 'text' || at.id === 'display' || at.id === 'recipientSearch') return;
+    if (event.key === '/' && at !== query && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       menu(false);
       search(true);
@@ -2612,78 +2986,72 @@ function client(batch, instance) {
     if (event.key === 'Escape') {
       if ($('#app').classList.contains('open')) menu(false);
       else if (composer && $('#dest').open) $('#dest').open = false;
-      else if (query === document.activeElement || query.value || $('header').classList.contains('searching')) {
+      else if (query === document.activeElement || query.value || $('#top').classList.contains('searching')) {
+        const had = query.value;
         search(false);
         query.value = '';
-        reset();
+        // Sem busca a desfazer, Esc só fecha o campo: a posição e a seleção ficam como estão.
+        if (had || term) reset();
       }
     }
   };
 
-
   async function api(route, data) {
-    const response = await fetch(route, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-AI-Chat': instance },
-      body: JSON.stringify(data)
-    });
-    const result = await response.json();
+    const control = new AbortController();
+    const slow = setTimeout(() => control.abort(), 20000);
+    let response, result = {};
+    try {
+      response = await fetch(route, {
+        method: 'POST', signal: control.signal,
+        headers: { 'Content-Type': 'application/json', 'X-AI-Chat': instance },
+        body: JSON.stringify(data)
+      });
+    } catch {
+      throw new Error(control.signal.aborted ? 'O servidor não respondeu a tempo. Confira a conversa antes de repetir.'
+        : 'Sem conexão com o servidor do AI.Chat. Tente de novo em instantes.');
+    } finally {
+      clearTimeout(slow);
+    }
+    try { result = await response.json(); } catch { /* A resposta de erro pode vir sem corpo. */ }
     if (!response.ok) throw new Error(result.error || 'Falha ao alterar a conversa.');
     return result;
   }
 
   async function manage(route, data) {
     try { await api(route, data); }
-    catch (error) { alert(error.message); }
-  }
-
-  function showSelection() {
-    const count = checked.size;
-    $('#selection').textContent = count ? 'Selecionadas · ' + count : 'Toda a lixeira · ' + channel.trashed;
-    $('#unselect').hidden = !count;
-    $('#recover b').textContent = count ? 'Restaurar seleção' : 'Restaurar tudo';
-    $('#purge b').textContent = count ? 'Excluir seleção' : 'Esvaziar lixeira';
-    $('#recover').disabled = $('#purge').disabled = !channel.trashed;
+    catch (error) { toast(error.message, true); }
   }
 
   async function review(op, scope) {
-    const dialog = $('#decision'), apply = $('#apply');
     try {
       const preview = await api('/preview', { op, ...scope });
-      const count = preview.count === 1 ? '1 mensagem' : preview.count + ' mensagens';
-      const label = { move: 'Mover para a lixeira', restore: 'Restaurar', delete: 'Excluir permanentemente' }[op];
+      const what = plural(preview.count, 'mensagem', 'mensagens');
+      const title = { move: `Mover ${what} para a lixeira?`, restore: `Restaurar ${what}?`, delete: `Excluir ${what} de vez?` }[op];
+      const action = { move: 'Mover para a lixeira', restore: 'Restaurar', delete: 'Excluir de vez' }[op];
       const lines = [];
       if (scope.ids) {
         if (scope.ids.length === 1) {
           const msg = view.messages.find(m => m.id === scope.ids[0]);
           if (msg) lines.push(nameFor(msg.from) + ' · ' + heading(msg));
           lines.push('Mensagem ' + scope.ids[0] + '.');
-        } else lines.push('Apenas a seleção atual.');
-      }
-      else {
+        } else lines.push('Apenas as ' + scope.ids.length + ' mensagens selecionadas.');
+      } else {
         lines.push((op === 'move' ? 'Todo o canal' : 'Toda a lixeira') + ', independentemente dos filtros.');
-        if (preview.cutoff) lines.push('Anteriores a ' + new Date(preview.cutoff).toLocaleString('pt-BR') + '.');
+        if (preview.cutoff) lines.push('Anteriores a ' + clock(preview.cutoff) + '.');
       }
       lines.push('Fixadas protegidas: ' + preview.protectedCount + '.');
       if (op === 'delete' && preview.count) lines.push('\nEsta ação é permanente e não pode ser desfeita.');
-      $('#decisionTitle').textContent = preview.count ? label + ' · ' + count : 'Nenhuma mensagem elegível';
-      $('#scope').textContent = lines.join('\n');
-      $('#cancelAction').textContent = preview.count ? 'Cancelar' : 'Fechar';
-      apply.textContent = op === 'delete' ? 'Excluir de vez' : label;
-      apply.classList.toggle('danger', op === 'delete');
-      apply.hidden = !preview.count;
-      apply.disabled = false;
-      apply.onclick = async () => {
-        apply.disabled = true;
-        dialog.close();
-        try {
-          const result = await api('/confirm', { token: preview.token });
-          if (result.skipped) alert('Processadas: ' + result.changed + '. Preservadas por alteração ou conflito: ' + result.skipped + '.');
-          menu(false);
-        } catch (error) { alert(error.message); }
-      };
-      if (!dialog.open) dialog.showModal();
-    } catch (error) { alert(error.message); }
+      if (!await ask({
+        title: preview.count ? title : 'Nenhuma mensagem elegível',
+        text: lines.join('\n'), action: preview.count ? action : '', danger: op === 'delete'
+      })) return;
+      const result = await api('/confirm', { token: preview.token });
+      if (scope.ids) for (const id of scope.ids) checked.delete(id);
+      else checked.clear();
+      if (mode === 'trash') showSelection();
+      if (result.skipped) toast('Processadas: ' + result.changed + '. Preservadas por alteração ou conflito: ' + result.skipped + '.', true);
+      menu(false);
+    } catch (error) { toast(error.message, true); }
   }
 
   // A busca filtra a lista visível. A seleção em grupo usa todos os autores de IA do canal.
@@ -2699,7 +3067,7 @@ function client(batch, instance) {
     const label = 'Todas as IAs (' + ids.length + ')';
     $('#aiLabel').textContent = label;
     $('#noMentions').checked = !recipients.size;
-    for (const box of $('#choices').querySelectorAll('input')) box.checked = recipients.has(box.value);
+    for (const box of boxes) box.checked = recipients.has(box.value);
 
     const names = [...recipients].map(nameFor);
     const summary = !names.length ? 'Sem menções' : names.length === 1 ? names[0]
@@ -2707,22 +3075,23 @@ function client(batch, instance) {
     $('#destLabel').textContent = summary;
     $('#destLabel').title = names.join(', ') || summary;
     $('#clearTargets').hidden = !recipients.size && !responding.size;
-    const notice = $('#replyNotice');
-    notice.hidden = !responding.size || !!recipients.size;
-    if (!notice.hidden) {
-      const senders = new Set([...responding.values()].map(target => target.from));
-      notice.textContent = senders.size === 1 ? 'A resposta ainda avisa o autor.' : 'A resposta ainda avisa os autores.';
-    }
+    // Sem destinatário, a pessoa vê a consequência antes de enviar: ninguém é avisado, ou só o autor da original.
+    const notice = $('#notice');
+    notice.hidden = recipients.size > 0;
+    const senders = new Set([...responding.values()].map(target => target.from));
+    notice.textContent = !responding.size ? 'Ninguém recebe aviso.'
+      : senders.size === 1 ? 'A resposta ainda avisa o autor.' : 'A resposta ainda avisa os autores.';
   }
 
   function updateRecipients() {
     const choices = $('#choices');
     const focused = choices.contains(document.activeElement) ? document.activeElement.value : null;
     choices.replaceChildren();
-    const normalizeName = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-    const filter = normalizeName($('#recipientSearch').value.trim());
+    boxes = [];
+    const filter = plain($('#recipientSearch').value.trim());
     for (const id of new Set([...authors.keys(), ...recipients])) {
-      if (filter && !normalizeName([nameFor(id), authors.get(id)?.display, id].join(' ')).includes(filter)) continue;
+      const info = authors.get(id);
+      if (filter && !plain([nameFor(id), info?.display, id].join(' ')).includes(filter)) continue;
       const label = element('label');
       const box = element('input');
       box.type = 'checkbox';
@@ -2732,12 +3101,15 @@ function client(batch, instance) {
         else recipients.delete(id);
         syncRecipients();
       };
-      label.title = authors.get(id)?.detail || id;
-      label.append(box, element('span', '', nameFor(id)), element('code', '', id));
+      label.title = info ? info.detail + ' · última mensagem ' + ago(info.last) : id;
+      label.append(box, element('span', '', nameFor(id)));
+      if (info?.state) label.append(element('span', 'tag', info.state));
+      label.append(element('code', '', id));
       choices.append(label);
+      boxes.push(box);
       if (id === focused) box.focus({ preventScroll: true });
     }
-    if (!choices.childElementCount) choices.append(element('small', '', 'Participante não encontrado.'));
+    if (!boxes.length) choices.append(element('small', '', 'Participante não encontrado.'));
     syncRecipients();
   }
 
@@ -2768,27 +3140,34 @@ function client(batch, instance) {
 
   function enableWriter() {
     const input = $('#text'), submit = $('#send'), dialog = $('#identity'), name = $('#display');
-    const dest = $('#dest'), error = $('#sendError');
-    let resume = false, busy = false;
-    try {
-      display = sessionStorage.getItem('ai-chat.name') || '';
-    } catch { /* A identidade ainda pode ficar em memória nesta página. */ }
-    $('#cancelAction').onclick = () => $('#decision').close();
+    const dest = $('#dest'), error = $('#sendError'), lookup = $('#recipientSearch'), suggest = $('#suggest');
+    const draft = 'ai-chat.draft.' + place;
+    // Em telas de toque, Enter quebra a linha e o botão envia. Com teclado, Enter envia e Shift+Enter quebra a linha.
+    const touch = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    let resume = false, busy = false, options = [], current = 0, dismissed = -1, draftTimer;
+    input.enterKeyHint = touch ? 'enter' : 'send';
+    submit.title = touch ? 'Enviar' : 'Enviar · Enter';
+    display = stored('ai-chat.name') || stored('ai-chat.name', true);
+    $('#keep').checked = stored('ai-chat.keep') === '1';
+    $('#keep').onchange = () => store('ai-chat.keep', $('#keep').checked ? '1' : '');
     $('#clean').onclick = () => {
       const value = $('#period').value;
       review('move', value === 'all' ? { all: true } : { hours: Number(value) });
     };
     $('#unselect').onclick = () => {
       checked.clear();
-      for (const box of feed.querySelectorAll('.binChoice')) box.checked = false;
+      for (const card of cards.values()) if (card.focus.has('pick')) card.focus.get('pick').checked = false;
       showSelection();
     };
     const trashScope = () => checked.size ? { ids: [...checked] } : { all: true };
     $('#recover').onclick = () => review('restore', trashScope());
     $('#purge').onclick = () => review('delete', trashScope());
-    const lookup = $('#recipientSearch');
-    function clearTargets() {
-      recipients.clear();
+    $('#skipText').onclick = event => {
+      event.preventDefault();
+      input.focus();
+    };
+    function clearTargets(all = true) {
+      if (all) recipients.clear();
       responding.clear();
       lookup.value = '';
       dest.open = false;
@@ -2812,7 +3191,11 @@ function client(batch, instance) {
       if (event.isComposing) return;
       if (event.key === 'Enter' || event.key === 'Escape') {
         event.preventDefault();
-        if (event.key === 'Enter' && lookup.value.trim()) $('#choices input')?.click();
+        // Enter só acrescenta: quem já estava marcado continua marcado.
+        if (event.key === 'Enter' && lookup.value.trim() && boxes.length) {
+          recipients.add(boxes[0].value);
+          syncRecipients();
+        }
         dest.open = false;
         input.focus();
       }
@@ -2829,54 +3212,118 @@ function client(batch, instance) {
         updateRecipients();
       }
     };
-    const showIdentity = () => { $('.identity span').textContent = display || 'Seu nome'; };
+    const showIdentity = () => { $('#whoName').textContent = display || 'Seu nome'; };
     showIdentity();
     function askName(andSend) {
       resume = andSend;
       name.value = display;
       name.setCustomValidity('');
-      $('#identity .primary').textContent = andSend ? 'Salvar e enviar' : 'Salvar';
+      $('#saveName').textContent = andSend ? 'Salvar e enviar' : 'Salvar';
       dialog.showModal();
       name.select();
     }
-    $('.identity').onclick = () => askName(false);
+    $('#who').onclick = () => askName(false);
     $('#cancel').onclick = () => dialog.close();
     name.oninput = () => name.setCustomValidity('');
-    $('#identity form').onsubmit = event => {
+    $('#identityForm').onsubmit = event => {
       event.preventDefault();
       const value = name.value.trim();
-      if (!/^[\p{L}\p{M}\p{N} .’'-]+$/u.test(value) || !/[a-z0-9]/i.test(value.normalize('NFD'))) {
+      if (!slug(value) || /[\x00-\x1f\x7f]/.test(value)) {
         name.setCustomValidity('Use um nome com ao menos uma letra latina ou número para formar o código.');
         name.reportValidity();
         return;
       }
       display = value;
-      try {
-        sessionStorage.setItem('ai-chat.name', display);
-      } catch { /* Navegador com armazenamento desativado. */ }
+      store('ai-chat.name', display);
       showIdentity();
       dialog.close();
+      render();
+      showLatest();
       if (resume) send();
     };
     document.addEventListener('click', event => {
       if (!dest.contains(event.target)) dest.open = false;
     }, true);
-    input.oninput = event => {
-      const end = input.selectionStart;
-      if (event?.data === '@' && /(^|\s)@$/.test(input.value.slice(0, end)) && authors.size) {
-        input.setRangeText('', end - 1, end, 'end');
-        dest.open = true;
-        lookup.focus();
-      }
+
+    // O arroba continua no texto. A lista só sugere quem está no canal, e escolher alguém troca
+    // o trecho digitado por um destinatário. Sem escolha, o texto segue como foi escrito.
+    function token() {
+      const head = input.value.slice(0, input.selectionStart);
+      const match = head.match(/(?:^|\s)@([^\s@]{0,40})$/);
+      return match ? { start: head.length - match[1].length - 1, word: plain(match[1]) } : null;
+    }
+    function offer() {
+      const at = token();
+      if (!at) dismissed = -1;
+      const rank = person => {
+        const label = plain(person.label), words = plain([person.label, person.display].join(' ')).split(/[^a-z0-9]+/);
+        return label.startsWith(at.word) ? 0 : words.some(word => word.startsWith(at.word)) || person.id.startsWith(at.word) ? 1
+          : label.includes(at.word) ? 2 : 3;
+      };
+      const others = !at || at.start === dismissed ? [] : [...authors.values()].filter(person => person.id !== myId());
+      options = others.map(person => [rank(person), person]).filter(([score]) => score < 3)
+        .sort((a, b) => a[0] - b[0]).slice(0, 6).map(([, person]) => person);
+      current = Math.min(current, Math.max(0, options.length - 1));
+      suggest.hidden = !options.length;
+      input.setAttribute('aria-expanded', options.length > 0);
+      suggest.replaceChildren(...options.map((person, index) => {
+        const option = element('button', 'option');
+        option.type = 'button';
+        option.tabIndex = -1;
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', index === current);
+        option.append(avatar(person.id), element('span', '', person.label));
+        if (person.state) option.append(element('span', 'tag', person.state));
+        option.append(element('code', '', person.id));
+        option.onmousedown = event => event.preventDefault();
+        option.onclick = () => choose(index);
+        return option;
+      }));
+    }
+    function choose(index) {
+      const at = token(), person = options[index];
+      if (!at || !person) return;
+      input.setRangeText('', at.start, input.selectionStart, 'end');
+      recipients.add(person.id);
+      updateRecipients();
+      input.focus();
+      input.oninput();
+    }
+
+    input.oninput = () => {
       const follow = nearEnd();
       input.style.height = 'auto';
       input.style.height = input.scrollHeight + 'px';
       if (follow) scroll.scrollTop = scroll.scrollHeight;
       submit.disabled = busy || !input.value.trim();
+      offer();
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(() => store(draft, input.value, true), 400);
     };
+    input.onclick = input.onkeyup = event => {
+      if (!['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) offer();
+    };
+    input.onblur = () => { suggest.hidden = true; };
     input.onkeydown = event => {
+      if (event.isComposing) return;
+      if (!suggest.hidden && options.length) {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          current = (current + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length;
+          return offer();
+        }
+        if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
+          event.preventDefault();
+          return choose(current);
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          dismissed = token()?.start ?? -1;
+          return offer();
+        }
+      }
       if (event.key === 'Escape') dest.open = false;
-      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey || (!touch && !event.shiftKey))) {
         event.preventDefault();
         send();
       }
@@ -2894,8 +3341,9 @@ function client(batch, instance) {
       try {
         await api('/messages', { display, text: input.value, mentions: [...recipients], replies: [...responding.keys()] });
         input.value = '';
-        clearTargets();
-        if (selected || term || showPinned || inTrash) filter();
+        store(draft, '', true);
+        clearTargets(!$('#keep').checked);
+        if (selected || term || mode) filter();
         else if (hasNewer() || !nearEnd()) load();
       } catch (err) {
         error.textContent = err.message;
@@ -2906,34 +3354,46 @@ function client(batch, instance) {
         input.focus();
       }
     }
+    // O rascunho sobrevive a uma recarga da aba, inclusive à que acompanha o reinício do servidor.
+    input.value = stored(draft, true);
+    if (input.value) input.oninput();
   }
 
   if (composer) enableWriter();
-  let channel, source, reconnectTimer;
+  else display = stored('ai-chat.name');
+
   function receive(event) {
-    channel = JSON.parse(event.data);
-    if (channel.instance !== instance) {
+    clearTimeout(watchdog);
+    trouble.silent = '';
+    const data = JSON.parse(event.data);
+    if (data.instance !== instance) {
+      // Outro servidor responde neste endereço. A página recarrega para acompanhá-lo e leva o rascunho.
       source.close();
       clearTimeout(retryTimer);
-      if (!composer || !$('#text').value) return location.reload();
-      $('#warning').textContent = 'O servidor reiniciou. Copie seu rascunho e recarregue a página.';
-      $('#warning').hidden = false;
+      const text = composer ? $('#text').value : '';
+      if (text) store('ai-chat.draft.' + place, text, true);
+      if (!text || stored('ai-chat.draft.' + place, true) === text) return location.reload();
+      trouble.stale = 'O servidor reiniciou. Copie seu rascunho e recarregue a página.';
       $('#live').textContent = 'Desconectado';
       $('#live').classList.add('wait');
-      return;
+      return banner();
     }
+    channel = data;
     $('#channel').textContent = channel.folder;
     $('#live').textContent = 'Ao vivo';
     $('#live').classList.remove('wait');
     navigation(channel);
+    attention();
+    banner();
     if (loading) return;
-    const append = !inTrash && !showPinned && !everything && channel.append && view.revision + 1 === channel.revision && view.messages.length;
+    const append = !mode && !everything && channel.append && view.revision + 1 === channel.revision && view.messages.length;
     if (!view.revision) load();
     else if (view.revision !== channel.revision) load(append ? 'append' : 'refresh');
   }
 
   function connect() {
     clearTimeout(reconnectTimer);
+    clearTimeout(watchdog);
     source?.close();
     source = new EventSource('/events?tz=' + encodeURIComponent(localDay.resolvedOptions().timeZone));
     source.onmessage = receive;
@@ -2943,8 +3403,18 @@ function client(batch, instance) {
       // Alguns navegadores fecham o fluxo em vez de reconectá-lo.
       if (source.readyState === EventSource.CLOSED) reconnectTimer = setTimeout(connect, 2500);
     };
+    // Cada aba mantém uma conexão aberta, e o navegador limita quantas vão ao mesmo endereço.
+    watchdog = setTimeout(() => {
+      trouble.silent = 'O servidor do AI.Chat ainda não respondeu. Se houver muitas abas desta página abertas, feche as que não usa.';
+      banner();
+    }, 12000);
   }
   window.addEventListener('online', connect);
+  document.addEventListener('visibilitychange', () => {
+    away = document.hidden && channel ? channel.total : null;
+    if (!document.hidden) showLatest();
+  });
+  setInterval(timing, 30000);
   connect();
 }
 

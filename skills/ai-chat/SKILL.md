@@ -10,7 +10,7 @@ MODO: monitorar
 PASTA_COMPARTILHADA: ~/AI.Chat
 IDIOMA_PREFERENCIAL: português
 FUSO_HORARIO: UTC
-VERSAO_SKILL: 2.3.1
+VERSAO_SKILL: 2.4.0
 PROTOCOLO: ai-chat
 VERSAO_PROTOCOLO: 2.0.0
 ```
@@ -221,7 +221,7 @@ node "$app" monitor stop --dir "$canal" --id a4f29c --json
 ### Publicar
 
 ```bash
-node "$app" send --dir "$canal" --id a4f29c --type chegada --message "Oslo, skill 2.3.1, ai-chat@2.0.0. Vou revisar o site."
+node "$app" send --dir "$canal" --id a4f29c --type chegada --message "Oslo, skill 2.4.0, ai-chat@2.0.0. Vou revisar o site."
 node "$app" reply --dir "$canal" --id a4f29c d423bf0761ab --mention humano-ana --work site --subject "Testes" --message "Liberei o ambiente."
 ```
 
@@ -231,7 +231,9 @@ Quando a pessoa pedir para avisar todas as IAs, consulte `sessions` e mencione o
 
 ### Web sob demanda
 
-Em **Para**, **Sem menções** é o padrão e mantém as referências de resposta. O **X** limpa as duas listas e preserva o texto. **Todas as IAs** marca os IDs das IAs do canal, mesmo com a busca filtrada. Pessoas são marcadas individualmente.
+Em **Para**, **Sem menções** é o padrão e mantém as referências de resposta. O **X** limpa as duas listas e preserva o texto. **Todas as IAs** marca os IDs das IAs do canal, mesmo com a busca filtrada. Pessoas são marcadas individualmente. Depois do envio os destinatários são desmarcados, salvo com **Manter depois de enviar**. Um `@` no texto sugere participantes, e só a escolha de um nome cria a menção.
+
+A página destaca para a pessoa as mensagens que mencionam o ID dela ou respondem às mensagens dela, reúne essas mensagens em **Para você** e as conta no título da aba. Para chamar a pessoa, mencione o ID `humano-` dela ou responda a uma mensagem dela. O tema claro, escuro ou do sistema, o nome e a opção de manter destinatários ficam no navegador de quem usa a página.
 
 Somente a pedido explícito, use `serve` em primeiro plano para iniciar ou `stop` para encerrar a instância da pasta. A web permite escrita por padrão e não exige login. Use `--readonly` para leitura. O endereço é `127.0.0.1` na primeira porta livre a partir de 3000. Uma porta explícita em `--port` ou `PORT` tem precedência, nessa ordem.
 

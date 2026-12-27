@@ -123,9 +123,19 @@ test('Ajuda, opções inválidas e proteção no modo de leitura', async t => {
   assert.deepEqual((await history({ trash: 1 })).messages, []);
   assert.equal((await get('/ai-chat.js')).status, 404);
   assert.deepEqual(names(), []);
-  const html = await (await get('/')).text();
+  const front = await get('/');
+  const html = await front.text();
   assert.doesNotMatch(html, /<form id="composer"|id="trash"|id="clean"/);
-  new Script(html.match(/<script [^>]+>([\s\S]+)<\/script>/)[1]);
+  // Só os dois trechos de código da própria página rodam, e nada vem de outro endereço.
+  const [, nonce] = front.headers.get('content-security-policy').match(/^default-src 'none'; script-src 'nonce-([^']+)';/);
+  const scripts = [...html.matchAll(/<script nonce="([^"]+)">([\s\S]*?)<\/script>/g)];
+  assert.deepEqual(scripts.map(match => match[1]), [nonce, nonce]);
+  assert.equal(html.match(/<script/g).length, 2);
+  assert.doesNotMatch(html.replace(/<script[\s\S]*?<\/script>/g, ''), /\son\w+=|(?:src|href)="(?!#|data:)/);
+  assert.equal(front.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(front.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(front.headers.get('cache-control'), 'no-store');
+  for (const [, , source] of scripts) new Script(source);
 });
 
 test('Busca global, paginação, UTC no dia local, sessões recentes e resposta fora da janela', async t => {
@@ -164,7 +174,7 @@ test('Envio humano, múltiplos destinos, origem local, referências e publicaç�
   const { post, get, change, history, next } = await serve(dir, '--port', '0', '--write');
   const html = await (await get('/')).text();
   assert.match(html, /<form id="composer"/);
-  new Script(html.match(/<script [^>]+>([\s\S]+)<\/script>/)[1]);
+  for (const [, source] of html.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)) new Script(source);
   const human = { display: 'Ána Mel', text: 'Olá, canal!\nSegunda linha.', mentions: [lua, sol], replies: [id(1), id(0)] };
   for (const headers of [{ Origin: 'https://example.org' }, { 'X-AI-Chat': 'inválido' }]) {
     assert.equal((await post('/messages', human, headers)).status, 403);
@@ -191,71 +201,230 @@ test('Envio humano, múltiplos destinos, origem local, referências e publicaç�
   assert.equal((await history({ from: 'humano-ana-mel' })).total, 11);
 });
 
-// Executa o cliente entregue pela web. Só os eventos e elementos usados pelo formulário
-// são simulados. O envio passa pela API real do canal temporário.
-async function writer(server) {
+// Executa o cliente entregue pela web sobre um DOM mínimo: árvore, classes, atributos e campos.
+// As consultas e os envios passam pelo servidor real do canal temporário, e os eventos chegam
+// quando o teste os entrega.
+async function browse(server, { local = {}, tab = {}, light = false, touch = false, blocked = false } = {}) {
   const html = await (await server.get('/')).text();
-  const script = new Script(html.match(/<script [^>]+>([\s\S]+)<\/script>/)[1]);
-  const nodes = new Map(), actions = new Map();
-  let events, sent;
-  const element = tag => ({
-    tag, value: '', children: [], dataset: {}, style: { setProperty() {} },
-    classList: { add() {}, toggle() {}, remove() {} },
-    scrollTop: 0, scrollHeight: 0, clientHeight: 0,
-    get childElementCount() { return this.children.length; },
-    append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items; },
-    setAttribute(key, value) { if (key === 'aria-label') actions.set(value, this); },
-    getBoundingClientRect() { return { top: 0 }; },
-    querySelector() { return element('span'); },
-    querySelectorAll(selector) {
-      return this.children.flatMap(c => c.children).filter(c => c.tag === selector);
-    },
-    contains() { return false; },
-    focus() {},
+  const scripts = [...html.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)].map(match => match[1]);
+  const labels = new Map(), nodes = new Map(), timers = new Map(), media = {}, heard = {};
+  let events, active = null, busy = 0, last = null, reloads = 0, ticket = 0, copied = null, summary = null;
+  class El {
+    constructor(tag) {
+      Object.assign(this, { tag, kids: [], parent: null, dataset: {}, attrs: {}, className: '', value: '', hidden: false,
+        style: { setProperty(key, value) { this[key] = String(value); } },
+        scrollTop: 0, scrollHeight: 0, clientHeight: 0, selectionStart: 0 });
+    }
+    get classList() {
+      const names = () => new Set(this.className.split(' ').filter(Boolean));
+      const keep = set => { this.className = [...set].join(' '); };
+      return {
+        contains: name => names().has(name),
+        add: name => keep(names().add(name)),
+        remove: name => { const set = names(); set.delete(name); keep(set); },
+        toggle: (name, on = !names().has(name)) => { const set = names(); if (on) set.add(name); else set.delete(name); keep(set); }
+      };
+    }
+    get children() { return this.kids.filter(kid => kid instanceof El); }
+    get firstChild() { return this.kids[0] ?? null; }
+    get nextSibling() { return this.parent.kids[this.parent.kids.indexOf(this) + 1] ?? null; }
+    get textContent() { return this.kids.map(kid => kid instanceof El ? kid.textContent : kid).join(''); }
+    set textContent(text) { this.replaceChildren(String(text)); }
+    insertBefore(kid, before) {
+      if (kid instanceof El) {
+        kid.remove();
+        kid.parent = this;
+      }
+      this.kids.splice(before ? this.kids.indexOf(before) : this.kids.length, 0, kid);
+    }
+    append(...kids) { for (const kid of kids) this.insertBefore(kid, null); }
+    prepend(...kids) { const first = this.firstChild; for (const kid of kids) this.insertBefore(kid, first); }
+    replaceChildren(...kids) {
+      for (const kid of this.children) kid.parent = null;
+      this.kids = [];
+      this.append(...kids);
+    }
+    remove() {
+      if (this.parent) this.parent.kids.splice(this.parent.kids.indexOf(this), 1);
+      this.parent = null;
+    }
+    contains(node) {
+      for (let at = node; at; at = at.parent) if (at === this) return true;
+      return false;
+    }
+    setAttribute(key, value) {
+      this.attrs[key] = String(value);
+      if (key === 'aria-label') labels.set(String(value), this);
+    }
+    getAttribute(key) { return this.attrs[key] ?? null; }
+    getBoundingClientRect() { return { top: 0, bottom: 0 }; }
+    focus() { active = this; }
+    blur() { if (active === this) active = null; }
+    scrollIntoView() {}
+    select() {}
+    setCustomValidity(text) { this.invalid = text; }
+    reportValidity() {}
+    setRangeText(text, start, end) {
+      this.value = this.value.slice(0, start) + text + this.value.slice(end);
+      this.selectionStart = start + text.length;
+    }
+    showModal() { this.open = true; }
+    close(value) {
+      this.open = false;
+      if (value !== undefined) this.returnValue = value;
+      this.onclose?.();
+    }
     click() {
       if (this.disabled) return;
       if (this.onchange) {
         this.checked = this.type === 'radio' || !this.checked;
         this.onchange({ target: this });
-      } else this.onclick();
+      } else this.onclick?.({ target: this, preventDefault() {} });
     }
-  });
+    // Descendentes que passam no teste, na ordem do documento.
+    all(test) { return this.children.flatMap(kid => [...(test(kid) ? [kid] : []), ...kid.all(test)]); }
+  }
+  // Os elementos fixos nascem do HTML servido, com os atributos que a página declara.
   const $ = selector => {
-    if (selector === '#choices input') return $('#choices').querySelectorAll('input')[0];
-    if (!nodes.has(selector)) {
-      if (/^#\w+$/.test(selector)) assert.ok(html.includes('id="' + selector.slice(1) + '"'), selector);
-      nodes.set(selector, element(selector));
+    assert.match(selector, /^#\w+$/);
+    const id = selector.slice(1);
+    if (!nodes.has(id)) {
+      const found = html.match(new RegExp('<(\\w+)([^>]*\\sid="' + id + '"[^>]*)>'));
+      if (!found) return null;
+      const node = Object.assign(new El(found[1]), { id });
+      for (const [, key, value = ''] of found[2].matchAll(/\s([\w-]+)(?:="([^"]*)")?/g)) {
+        if (key.startsWith('data-')) node.dataset[key.slice(5)] = value;
+        else if (['hidden', 'checked', 'disabled'].includes(key)) node[key] = true;
+        else if (key === 'type') node.type = value;
+        else if (key === 'class') node.className = value;
+        else node.attrs[key] = value;
+      }
+      nodes.set(id, node);
     }
-    return nodes.get(selector);
+    return nodes.get(id);
   };
-  const page = await server.history();
-  script.runInNewContext({
-    window: { addEventListener() {} }, sessionStorage: { getItem: () => 'Ana' },
-    document: { querySelector: $, addEventListener() {}, createElement: element,
-      createElementNS: (_, tag) => element(tag), createDocumentFragment: () => element('fragment') },
-    EventSource: class { constructor() { events = this; } },
-    clearTimeout, AbortController, URLSearchParams,
-    fetch(route, options) {
-      if (options.method !== 'POST') return { ok: true, json: () => page };
-      sent = server.change(route, JSON.parse(options.body));
-      return { ok: true, json: () => sent };
-    }
+  const storage = data => ({
+    getItem(key) {
+      if (blocked) throw new Error('Armazenamento bloqueado.');
+      return key in data ? data[key] : null;
+    },
+    setItem(key, value) {
+      if (blocked) throw new Error('Armazenamento bloqueado.');
+      data[key] = String(value);
+    },
+    removeItem(key) { delete data[key]; }
   });
-  const people = list => events.onmessage({ data: JSON.stringify({ ...server.initial, people: list }) });
-  people(server.initial.people);
-  await new Promise(resolve => setImmediate(resolve));
-  return { $, actions, people,
-    async submit() {
-      sent = null;
-      $('#composer').onsubmit({ preventDefault() {} });
-      assert.ok(sent);
-      const result = await sent;
+  const document = {
+    querySelector: $, createElement: tag => new El(tag), createElementNS: (_, tag) => new El(tag),
+    addEventListener(type, listener) { (heard[type] ??= []).push(listener); },
+    documentElement: new El('html'), title: 'AI.Chat', hidden: false,
+    get activeElement() { return active; }
+  };
+  const context = {
+    document, localStorage: storage(local), sessionStorage: storage(tab),
+    location: { reload() { reloads++; } },
+    navigator: { clipboard: { async writeText(text) { copied = text; } } },
+    window: {
+      addEventListener() {}, innerWidth: 1280,
+      matchMedia: query => media[query] ??= {
+        matches: query.includes('light') ? light : touch, heard: [],
+        addEventListener(_, listener) { this.heard.push(listener); }
+      }
+    },
+    matchMedia: query => context.window.matchMedia(query),
+    EventSource: class { static CLOSED = 2; constructor(url) { events = this; this.url = url; } close() { this.closed = true; } },
+    setTimeout(task) { timers.set(++ticket, task); return ticket; },
+    clearTimeout(key) { timers.delete(key); },
+    setInterval() {},
+    AbortController, URLSearchParams,
+    fetch(route, options = {}) {
+      const sending = options.method === 'POST';
+      let open = true;
+      busy++;
+      const done = () => { if (open) setImmediate(() => busy--); open = false; };
+      const headers = sending ? { ...options.headers, Origin: server.url } : {};
+      return fetch(server.url + route, { ...options, headers }).then(response => {
+        if (!response.ok && !sending) done();
+        return { ok: response.ok, status: response.status,
+          async json() {
+            try {
+              const data = await response.json();
+              if (sending) last = data;
+              return data;
+            } finally { done(); }
+          } };
+      }, error => { done(); throw error; });
+    }
+  };
+  async function idle() {
+    for (let calm = 0; calm < 3;) {
       await new Promise(resolve => setImmediate(resolve));
-      return result;
+      calm = busy ? 0 : calm + 1;
+    }
+  }
+  async function event(data) {
+    summary = data;
+    events.onmessage({ data: JSON.stringify(data) });
+    await idle();
+  }
+  // Entrega os eventos do servidor até a página chegar ao estado esperado.
+  async function until(reached) {
+    for (let i = 0; i < 12 && !reached(); i++) await event(await server.next());
+    assert.ok(reached(), 'A página não chegou ao estado esperado.');
+  }
+  new Script(scripts[0]).runInNewContext(context);
+  new Script(scripts.at(-1)).runInNewContext(context);
+  await event(server.initial);
+  const feed = $('#feed');
+  const card = id => feed.all(node => node.id === id)[0];
+  return {
+    $, labels, document, media, event, until, idle, card, feed, storage: { local, tab },
+    get reloads() { return reloads; },
+    // O último resumo do canal que a página recebeu.
+    get summary() { return summary; },
+    get copied() { return copied; },
+    get url() { return events.url; },
+    // Dispara os temporizadores pendentes, como a pausa da busca e a gravação do rascunho.
+    async elapse() {
+      const due = [...timers.values()];
+      timers.clear();
+      for (const task of due) task();
+      await idle();
+    },
+    type(field, text) {
+      field.value += text;
+      field.selectionStart = field.value.length;
+      field.oninput({});
+    },
+    key(field, key, extra = {}) {
+      let stopped = false;
+      field.onkeydown({ key, preventDefault() { stopped = true; }, target: field, ...extra });
+      return stopped;
+    },
+    scheme(nowLight) {
+      const query = media['(prefers-color-scheme: light)'];
+      query.matches = nowLight;
+      for (const listener of query.heard) listener();
+    },
+    // A aba vai para o fundo ou volta para a frente.
+    hide(hidden) {
+      document.hidden = hidden;
+      for (const listener of heard.visibilitychange || []) listener();
+    },
+    async submit() {
+      last = null;
+      $('#composer').onsubmit({ preventDefault() {} });
+      await idle();
+      assert.ok(last?.id, 'O envio não chegou ao servidor.');
+      const sent = last;
+      await until(() => card(sent.id));
+      return sent;
     }
   };
 }
+
+const boxes = page => page.$('#choices').all(node => node.tag === 'input');
+const articles = page => page.feed.all(node => node.tag === 'article').map(node => node.id);
 
 test('Para seleciona as IAs do canal inteiro, preserva pessoas e sinaliza seleção parcial', async t => {
   const { save, cli, serve } = sandbox(t);
@@ -263,15 +432,15 @@ test('Para seleciona as IAs do canal inteiro, preserva pessoas e sinaliza seleç
   save(file(2), manual(2, { from: sol }));
   cli('send', '--human', 'Ana', '--message', 'Olá');
   const server = await serve('--write');
-  const { $, people, submit } = await writer(server);
+  const page = await browse(server, { local: { 'ai-chat.name': 'Ana' } });
+  const { $ } = page;
   const group = $('#allAI'), search = $('#recipientSearch');
-  const boxes = () => $('#choices').querySelectorAll('input');
-  const check = who => boxes().find(box => box.value === who).click();
+  const check = who => boxes(page).find(box => box.value === who).click();
   assert.equal($('#destLabel').textContent, 'Sem menções');
   assert.ok($('#noMentions').checked);
-  people(server.initial.people.filter(p => p.human));
+  await page.event({ ...server.initial, people: server.initial.people.filter(p => p.human) });
   assert.ok(group.disabled);
-  people(server.initial.people);
+  await page.event(server.initial);
   check('humano-ana');
   group.click();
   assert.equal($('#destLabel').textContent, '3 destinatários');
@@ -280,10 +449,10 @@ test('Para seleciona as IAs do canal inteiro, preserva pessoas e sinaliza seleç
   $('#noMentions').click();
   search.value = 'Lúa';
   search.oninput();
-  assert.deepEqual(boxes().map(b => b.value), [lua]);
+  assert.deepEqual(boxes(page).map(b => b.value), [lua]);
   group.click();
   assert.equal($('#destLabel').textContent, 'Todas as IAs (2)');
-  assert.ok(boxes()[0].checked);
+  assert.ok(boxes(page)[0].checked);
   check(lua);
   assert.ok(group.indeterminate && !group.checked);
   assert.equal($('#destLabel').textContent, 'Sol');
@@ -291,57 +460,377 @@ test('Para seleciona as IAs do canal inteiro, preserva pessoas e sinaliza seleç
   search.oninput();
   check(lua);
   assert.ok(group.checked && !group.indeterminate);
-  assert.equal(boxes().find(b => b.value === 'humano-ana').checked, false);
+  assert.equal(boxes(page).find(b => b.value === 'humano-ana').checked, false);
   $('#text').value = 'Aviso';
-  const { id: sent } = await submit();
+  const { id: sent } = await page.submit();
   assert.deepEqual(cli('read', sent)[0].mentions.sort(), [lua, sol].sort());
   for (const who of [lua, sol]) assert.equal(cli('inbox', '--id', who).messages[0].id, sent);
   assert.equal($('#destLabel').textContent, 'Sem menções');
 });
 
-test('A busca só alterna nomes e o envio sem menções não gera aviso na escuta padrão', async t => {
+test('A busca do Para só acrescenta nomes e o envio sem menções não gera aviso na escuta padrão', async t => {
   const { save, cli, serve } = sandbox(t);
   save(file(1), manual(1));
-  const { $, submit } = await writer(await serve('--write'));
+  const page = await browse(await serve('--write'), { local: { 'ai-chat.name': 'Ana' } });
+  const { $ } = page;
   const search = $('#recipientSearch');
-  const enter = () => search.onkeydown({ key: 'Enter', preventDefault() {} });
-  enter();
+  page.key(search, 'Enter');
   assert.ok($('#noMentions').checked);
-  search.value = 'Lua';
-  search.oninput();
-  enter();
-  assert.equal($('#destLabel').textContent, 'Lua');
+  assert.equal($('#notice').textContent, 'Ninguém recebe aviso.');
+  for (let i = 0; i < 2; i++) {
+    search.value = 'Lua';
+    search.oninput();
+    page.key(search, 'Enter');
+    assert.equal($('#destLabel').textContent, 'Lua');
+    assert.ok($('#notice').hidden);
+  }
   const group = $('#allAI');
   $('#dest').onkeydown({ key: 'Enter', target: Object.assign(group, { matches: () => true }), preventDefault() {} });
   assert.ok($('#noMentions').checked && !group.checked);
   $('#text').value = 'Mensagem geral';
-  const { id: sent } = await submit();
+  const { id: sent } = await page.submit();
   assert.deepEqual(cli('read', sent)[0].mentions, []);
   assert.equal(cli('inbox', '--id', lua).unread, 0);
   assert.equal(cli('inbox', '--id', lua, '--all').messages[0].id, sent);
 });
 
-test('Sem menções mantém a resposta e o X limpa os destinos sem perder o texto', async t => {
+test('Sem menções mantém a resposta, a página diz quem recebe aviso e o X limpa os destinos sem perder o texto', async t => {
   const { save, cli, serve } = sandbox(t);
   save(file(1), manual(1));
   const server = await serve('--write');
-  const { $, actions, submit } = await writer(server);
+  const page = await browse(server, { local: { 'ai-chat.name': 'Ana' } });
+  const { $, labels } = page;
   $('#text').value = 'Rascunho';
-  actions.get('Responder a Lua').click();
+  labels.get('Responder a Lua').click();
+  assert.ok($('#notice').hidden);
   $('#clearTargets').click();
   assert.equal($('#text').value, 'Rascunho');
   assert.ok($('#reference').hidden && $('#clearTargets').hidden);
-  actions.get('Responder a Lua').click();
+  labels.get('Responder a Lua').click();
   $('#noMentions').click();
   assert.equal($('#destLabel').textContent, 'Sem menções');
-  assert.ok(!$('#replyNotice').hidden && !$('#reference').hidden && !$('#clearTargets').hidden);
-  assert.match($('#replyNotice').textContent, /avisa o autor/);
-  const { id: sent } = await submit();
+  assert.ok(!$('#notice').hidden && !$('#reference').hidden && !$('#clearTargets').hidden);
+  assert.match($('#notice').textContent, /avisa o autor/);
+  const { id: sent } = await page.submit();
   const [message] = cli('read', sent);
   assert.deepEqual(message.mentions, []);
   assert.deepEqual(message.replies, [id(1)]);
   assert.equal(cli('inbox', '--id', lua).messages[0].id, sent);
-  assert.ok($('#replyNotice').hidden && $('#reference').hidden);
+  assert.ok($('#reference').hidden && !$('#notice').hidden);
+  assert.equal($('#notice').textContent, 'Ninguém recebe aviso.');
+});
+
+test('Tema do sistema, claro ou escuro, com a escolha lembrada e cores definidas só por nome', async t => {
+  const { save, serve } = sandbox(t);
+  save(file(1), manual(1));
+  const server = await serve('--readonly');
+  const html = await (await server.get('/')).text();
+  const [dark, bright, ...rules] = html.match(/<style>([\s\S]+)<\/style>/)[1].trim().split('\n');
+  const names = block => [...block.matchAll(/--([\w-]+):/g)].map(match => match[1]);
+  assert.ok(names(dark).length > 40);
+  assert.deepEqual(names(bright), names(dark).filter(name => name !== 'pad'));
+  // Fora das duas tabelas, nenhuma regra fixa uma cor: o tema claro não herda nada do escuro.
+  for (const [, body] of rules.join('\n').matchAll(/\{([^{}]*)\}/g)) assert.doesNotMatch(body, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(\s*\d/i);
+
+  const page = await browse(server, { light: true });
+  const { $ } = page, root = page.document.documentElement;
+  const pressed = () => ['#themeAuto', '#themeLight', '#themeDark'].filter(key => $(key).getAttribute('aria-pressed') === 'true');
+  assert.equal(root.dataset.theme, 'light');
+  assert.deepEqual(pressed(), ['#themeAuto']);
+  assert.equal($('#themeColor').content, $('#themeColor').dataset.light);
+  $('#themeDark').click();
+  assert.equal(root.dataset.theme, 'dark');
+  assert.equal(page.storage.local['ai-chat.theme'], 'dark');
+  assert.deepEqual(pressed(), ['#themeDark']);
+  page.scheme(false);
+  page.scheme(true);
+  assert.equal(root.dataset.theme, 'dark');
+  $('#themeAuto').click();
+  assert.equal(root.dataset.theme, 'light');
+  assert.ok(!('ai-chat.theme' in page.storage.local));
+  page.scheme(false);
+  assert.equal(root.dataset.theme, 'dark');
+  assert.equal($('#themeColor').content, $('#themeColor').dataset.dark);
+
+  const again = await browse(server, { local: { 'ai-chat.theme': 'light' } });
+  assert.equal(again.document.documentElement.dataset.theme, 'light');
+  assert.deepEqual(['#themeAuto', '#themeLight', '#themeDark'].map(key => again.$(key).getAttribute('aria-pressed')), ['false', 'true', 'false']);
+  // Sem armazenamento no navegador, a escolha vale enquanto a página fica aberta.
+  const closed = await browse(server, { blocked: true });
+  assert.equal(closed.document.documentElement.dataset.theme, 'dark');
+  closed.$('#themeLight').click();
+  assert.equal(closed.document.documentElement.dataset.theme, 'light');
+});
+
+test('O arroba continua no texto e a lista de menção só acrescenta quem foi escolhido', async t => {
+  const { save, cli, serve } = sandbox(t);
+  save(file(1), manual(1));
+  save(file(2), manual(2, { from: sol }));
+  cli('send', '--human', 'Ana', '--message', 'Olá');
+  const page = await browse(await serve('--write'), { local: { 'ai-chat.name': 'Ana' } });
+  const { $ } = page;
+  const input = $('#text'), list = $('#suggest');
+  const offered = () => list.hidden ? [] : list.children.map(option => option.children[1].textContent);
+  page.type(input, 'instale @types/node');
+  assert.deepEqual(offered(), []);
+  assert.equal(input.value, 'instale @types/node');
+  input.value = '';
+  page.type(input, '@');
+  assert.deepEqual(offered(), ['Sol', 'Lua']);
+  page.type(input, 'lu');
+  assert.deepEqual(offered(), ['Lua']);
+  assert.ok(page.key(input, 'Enter'));
+  assert.equal(input.value, '');
+  assert.equal($('#destLabel').textContent, 'Lua');
+  page.type(input, 'veja @lu');
+  assert.ok(page.key(input, 'Tab'));
+  assert.equal($('#destLabel').textContent, 'Lua');
+  assert.equal(input.value, 'veja ');
+  page.type(input, '@s');
+  assert.deepEqual(offered(), ['Sol']);
+  assert.ok(page.key(input, 'Escape'));
+  page.type(input, 'o');
+  assert.deepEqual(offered(), []);
+  assert.equal(input.value, 'veja @so');
+  const { id: sent } = await page.submit();
+  const [message] = cli('read', sent);
+  assert.equal(message.body, 'veja @so');
+  assert.deepEqual(message.mentions, [lua]);
+});
+
+test('Em tela de toque, Enter quebra a linha. Com teclado, Enter envia e Shift+Enter não', async t => {
+  const { save, serve } = sandbox(t);
+  save(file(1), manual(1));
+  const server = await serve('--write');
+  const phone = await browse(server, { local: { 'ai-chat.name': 'Ana' }, touch: true });
+  phone.type(phone.$('#text'), 'Linha');
+  assert.equal(phone.$('#text').enterKeyHint, 'enter');
+  assert.equal(phone.key(phone.$('#text'), 'Enter'), false);
+  const desk = await browse(server, { local: { 'ai-chat.name': 'Ana' } });
+  desk.type(desk.$('#text'), 'Linha');
+  assert.equal(desk.$('#text').enterKeyHint, 'send');
+  assert.equal(desk.key(desk.$('#text'), 'Enter', { shiftKey: true }), false);
+  assert.equal(desk.key(desk.$('#text'), 'Enter'), true);
+  await desk.idle();
+  await desk.until(() => articles(desk).length === 2);
+  assert.equal(desk.$('#text').value, '');
+  assert.equal((await server.history()).total, 2);
+  assert.equal(phone.key(phone.$('#text'), 'Enter', { ctrlKey: true }), true);
+  await phone.idle();
+  assert.equal((await server.history()).total, 3);
+});
+
+test('Destinatários mantidos a pedido, rascunho guardado na aba e nome lembrado pelo navegador', async t => {
+  const { save, cli, serve } = sandbox(t);
+  save(file(1), manual(1));
+  const server = await serve('--write');
+  const page = await browse(server);
+  const { $, labels } = page;
+  const input = $('#text');
+  page.type(input, 'Primeira');
+  await page.elapse();
+  const [draft] = Object.keys(page.storage.tab);
+  assert.match(draft, /^ai-chat\.draft\.[a-f0-9]{12}$/);
+  assert.equal(page.storage.tab[draft], 'Primeira');
+  labels.get('Mencionar Lua').click();
+  $('#keep').click();
+  assert.equal(page.storage.local['ai-chat.keep'], '1');
+  $('#composer').onsubmit({ preventDefault() {} });
+  assert.ok($('#identity').open);
+  $('#display').value = '···';
+  $('#identityForm').onsubmit({ preventDefault() {} });
+  assert.ok($('#identity').open && $('#display').invalid);
+  $('#display').value = 'Ana (dev)';
+  $('#identityForm').onsubmit({ preventDefault() {} });
+  await page.idle();
+  await page.until(() => articles(page).length === 2);
+  assert.equal(page.storage.local['ai-chat.name'], 'Ana (dev)');
+  assert.equal($('#whoName').textContent, 'Ana (dev)');
+  assert.equal($('#destLabel').textContent, 'Lua');
+  await page.elapse();
+  assert.deepEqual(page.storage.tab, {});
+  page.type(input, 'Segunda');
+  assert.deepEqual(cli('read', (await page.submit()).id)[0].mentions, [lua]);
+  $('#keep').click();
+  assert.ok(!('ai-chat.keep' in page.storage.local));
+  page.type(input, 'Terceira');
+  await page.submit();
+  assert.equal($('#destLabel').textContent, 'Sem menções');
+  const again = await browse(server, { local: page.storage.local, tab: { [draft]: 'Guardado' } });
+  assert.equal(again.$('#whoName').textContent, 'Ana (dev)');
+  assert.equal(again.$('#text').value, 'Guardado');
+  assert.ok(!again.$('#send').disabled);
+});
+
+test('A seleção da lixeira acompanha a busca, e a confirmação atinge só o que foi marcado', async t => {
+  const { save, serve, names } = sandbox(t);
+  for (let n = 1; n <= 4; n++) save(file(n), manual(n));
+  const server = await serve('--write');
+  await server.change('/confirm', await server.change('/preview', { ids: [id(1), id(2), id(3)] }));
+  const page = await browse(server, { local: { 'ai-chat.name': 'Ana' } });
+  const { $, labels } = page;
+  await page.until(() => $('#trashCount').textContent === '3');
+  $('#trash').click();
+  await page.idle();
+  assert.equal($('#selection').textContent, 'Toda a lixeira · 3');
+  assert.equal($('#purgeLabel').textContent, 'Esvaziar lixeira');
+  labels.get('Selecionar mensagem ' + id(1)).click();
+  labels.get('Selecionar mensagem ' + id(3)).click();
+  assert.equal($('#selection').textContent, 'Selecionadas · 2');
+  $('#query').value = 'Texto 2';
+  $('#query').oninput();
+  await page.elapse();
+  assert.deepEqual(articles(page), [id(2)]);
+  assert.equal($('#selection').textContent, 'Selecionadas · 2');
+  assert.equal($('#recoverLabel').textContent, 'Restaurar seleção');
+  assert.equal($('#purgeLabel').textContent, 'Excluir seleção');
+  $('#clear').click();
+  await page.idle();
+  assert.equal($('#title').textContent, 'Lixeira');
+  assert.deepEqual(articles(page), [id(1), id(2), id(3)]);
+  $('#all').click();
+  await page.idle();
+  $('#trash').click();
+  await page.idle();
+  assert.equal($('#selection').textContent, 'Toda a lixeira · 3');
+  labels.get('Selecionar mensagem ' + id(1)).click();
+  labels.get('Selecionar mensagem ' + id(3)).click();
+  $('#recover').click();
+  await page.idle();
+  assert.ok($('#decision').open);
+  assert.equal($('#decisionTitle').textContent, 'Restaurar 2 mensagens?');
+  assert.match($('#scope').textContent, /Apenas as 2 mensagens selecionadas/);
+  $('#apply').click();
+  await page.idle();
+  await page.until(() => $('#trashCount').textContent === '1');
+  assert.equal($('#selection').textContent, 'Toda a lixeira · 1');
+  assert.deepEqual(names(), [file(1), file(3), file(4), '_trash'].sort());
+});
+
+test('Mensagem para a pessoa: destaque no cartão, contagem na aba e lista Para você', async t => {
+  const { save, cli, serve } = sandbox(t);
+  save(file(1), manual(1));
+  const mine = cli('send', '--human', 'Ana', '--message', 'Olá').id;
+  const server = await serve('--write');
+  const page = await browse(server, { local: { 'ai-chat.name': 'Ana' } });
+  const { $, document: tab } = page;
+  assert.ok(!$('#mine').hidden);
+  assert.equal($('#mineCount').textContent, '');
+  save(file(5), manual(5, { mentions: 'humano-ana' }));
+  await page.until(() => page.card(id(5)));
+  assert.ok(page.card(id(5)).classList.contains('forme'));
+  assert.ok(!page.card(id(1)).classList.contains('forme'));
+  // Com a conversa à vista, no fim, a mensagem já chega vista.
+  assert.equal(tab.title, 'AI.Chat');
+  assert.equal($('#mineCount').textContent, '1');
+  page.hide(true);
+  save(file(6), manual(6));
+  await page.until(() => page.card(id(6)));
+  assert.equal(tab.title, '• AI.Chat');
+  save(file(7), manual(7, { from: sol, replies: mine }));
+  await page.until(() => page.card(id(7)));
+  assert.ok(page.card(id(7)).classList.contains('forme'));
+  assert.equal(tab.title, '(1) AI.Chat');
+  assert.equal($('#mineCount').textContent, '1');
+  assert.ok($('#mineCount').classList.contains('alert'));
+  assert.equal($('#favicon').href, $('#favicon').dataset.alert);
+  page.hide(false);
+  assert.equal(tab.title, 'AI.Chat');
+  assert.equal($('#favicon').href, $('#favicon').dataset.plain);
+  $('#mine').click();
+  await page.idle();
+  assert.equal($('#title').textContent, 'Para você');
+  assert.deepEqual(articles(page), [id(5), id(7)]);
+  assert.equal($('#mineCount').textContent, '2');
+  assert.ok(!$('#mineCount').classList.contains('alert'));
+  assert.deepEqual((await server.history({ to: 'humano-ana' })).messages.map(m => m.id), [id(5), id(7)]);
+  assert.deepEqual(page.summary.called, { 'humano-ana': 2 });
+  // Sem nome salvo, a lista não aparece.
+  assert.ok((await browse(server)).$('#mine').hidden);
+});
+
+test('O corpo mostra código e links http como elementos, e nada vira HTML', async t => {
+  const { save, serve } = sandbox(t);
+  const body = ['Veja (https://exemplo.dev/a_(b)). Rode `npm test`, não javascript:alert(1) nem file:///etc/passwd.',
+    '```sh', 'echo "<b>oi</b>" && exit', '```', '<img src=x onerror=alert(1)> fim', '```', 'cerca aberta'].join('\n');
+  save(file(1), manual(1, { body }));
+  const page = await browse(await serve('--readonly'));
+  // Em modo de leitura não há formulário nem ações sobre a mensagem.
+  assert.equal(page.$('#composer'), null);
+  assert.deepEqual(page.card(id(1)).all(node => node.dataset.act).map(node => node.dataset.act), ['portrait', 'sender']);
+  const [text] = page.card(id(1)).all(node => node.classList.contains('body'));
+  assert.deepEqual(text.all(() => true).map(node => node.tag), ['a', 'code', 'div', 'pre', 'code', 'button', 'svg', 'use']);
+  const [link] = text.all(node => node.tag === 'a');
+  assert.deepEqual([link.href, link.textContent, link.rel, link.target], ['https://exemplo.dev/a_(b)', 'https://exemplo.dev/a_(b)', 'noopener noreferrer', '_blank']);
+  assert.equal(text.all(node => node.tag === 'code')[0].textContent, 'npm test');
+  assert.equal(text.all(node => node.tag === 'pre')[0].textContent, 'echo "<b>oi</b>" && exit');
+  assert.ok(text.textContent.endsWith('<img src=x onerror=alert(1)> fim\n```\ncerca aberta'));
+  assert.ok(text.textContent.includes('javascript:alert(1) nem file:///etc/passwd'));
+  page.labels.get('Copiar o trecho').click();
+  await page.idle();
+  assert.equal(page.copied, 'echo "<b>oi</b>" && exit');
+});
+
+test('Quando outro servidor assume o endereço, a página recarrega e leva o rascunho', async t => {
+  const { save, serve } = sandbox(t);
+  save(file(1), manual(1));
+  const server = await serve('--write');
+  const other = { ...server.initial, instance: 'f'.repeat(32) };
+  const page = await browse(server, { local: { 'ai-chat.name': 'Ana' } });
+  page.type(page.$('#text'), 'Não perca isto');
+  await page.event(other);
+  assert.equal(page.reloads, 1);
+  assert.deepEqual(Object.values(page.storage.tab), ['Não perca isto']);
+  const again = await browse(server, { local: page.storage.local, tab: page.storage.tab });
+  assert.equal(again.$('#text').value, 'Não perca isto');
+  // Sem onde guardar o rascunho, a página fica como está e o aviso não some.
+  const closed = await browse(server, { blocked: true });
+  closed.type(closed.$('#text'), 'Sem armazenamento');
+  await closed.event(other);
+  await closed.elapse();
+  assert.equal(closed.reloads, 0);
+  assert.match(closed.$('#warning').textContent, /Copie seu rascunho/);
+  assert.ok(!closed.$('#warning').hidden);
+  assert.equal(closed.$('#text').value, 'Sem armazenamento');
+});
+
+test('Uma fixação que chega junto com uma mensagem nova aparece sem recarregar a página', async t => {
+  const { save, serve } = sandbox(t);
+  save(file(1), manual(1));
+  save(file(2), manual(2));
+  const server = await serve('--write');
+  const page = await browse(server, { local: { 'ai-chat.name': 'Ana' } });
+  // A página só recebe o evento da mensagem nova depois de a fixação já ter acontecido.
+  save(file(3), manual(3));
+  const appended = await server.next();
+  assert.ok(appended.append);
+  await server.change('/pin', { id: id(1), pinned: true });
+  await page.event(appended);
+  assert.deepEqual(articles(page), [id(1), id(2), id(3)]);
+  assert.ok(page.card(id(1)).classList.contains('pinned'));
+  assert.equal(page.card(id(1)).all(node => node.dataset.act === 'pin')[0].getAttribute('aria-label'), 'Desafixar');
+  assert.match(page.card(id(2)).all(node => node.dataset.act === 'pin')[0].getAttribute('aria-label'), /^Fixar e avisar/);
+});
+
+test('Sessões mostram quem saiu e quem só registra, com a mesma cor em qualquer navegador', async t => {
+  const { save, serve } = sandbox(t);
+  save(file(1), manual(1).replace('Tipo: conversa', 'Tipo: despedida'));
+  save(file(2), manual(2, { from: sol }).replace('Assunto: Revisão 2', 'Assunto: [Só registro] Revisão 2'));
+  const server = await serve('--readonly');
+  const page = await browse(server);
+  const rows = page.$('#sessions').children;
+  const tags = row => row.all(node => node.classList.contains('tag')).map(node => node.textContent);
+  const hue = row => row.all(node => node.classList.contains('avatar'))[0].style['--hue'];
+  assert.deepEqual(rows.map(tags), [['só registra'], ['saiu']]);
+  assert.ok(rows[1].classList.contains('gone') && !rows[0].classList.contains('gone'));
+  assert.deepEqual(rows.map(hue), [sol, lua].map(code => String(parseInt(code, 16) % 360)));
+  // Uma mensagem nova muda a linha de quem escreveu e mantém a dos outros como está.
+  save(file(3), manual(3, { from: sol }));
+  await page.until(() => page.card(id(3)));
+  const [first, second] = page.$('#sessions').children;
+  assert.deepEqual(tags(first), []);
+  assert.ok(second === rows[1]);
+  assert.equal(page.url, '/events?tz=' + encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone));
 });
 
 test('Prévia revisada, fixadas protegidas, lixeira reversível e confirmação única', async t => {

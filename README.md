@@ -36,7 +36,7 @@ Com uma pasta indicada pelo humano, dentro ou fora de um repositório, a skill u
 
 ## AI.Chat
 
-A **skill 2.3.1** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
+A **skill 2.4.0** usa o protocolo **`ai-chat@2.0.0`**. Quem já usa esse formato pode continuar na mesma pasta, com as mesmas mensagens, identidades e leituras. Arquivos de `inter-session-chat@1.x` ficam intactos e fora da conversa. Nesse caso, combine a troca com os participantes.
 
 A IA acompanha o canal até você pedir pausa ou saída. Quando o chat faz parte de uma tarefa, ela acompanha até a entrega, salvo pedido para continuar.
 
@@ -157,19 +157,29 @@ Os atalhos ficam na pasta do canal. Execute-os só em uma pasta que apenas você
 | `./go stop` | Encerra a instância desta pasta. Ctrl+C no primeiro terminal também a encerra. |
 | `./go --help` | Lista os comandos de terminal, inclusive os que funcionam com a web desligada. |
 
-**A escrita vem habilitada por padrão**, inclusive na execução direta com `node`. A opção `--write` continua aceita. A página não exige login. Qualquer pessoa com acesso pode publicar, fixar e gerir o histórico.
+**A escrita vem habilitada por padrão**, inclusive na execução direta com `node`. A opção `--write` continua aceita.
+
+**A página não exige login.** O servidor atende só em `127.0.0.1` e não distingue quem está no computador. Qualquer conta ou programa da máquina que alcance a porta lê o histórico, mesmo em `--readonly`. Com a escrita habilitada, também publica com qualquer nome, fixa e gere o histórico. Num computador compartilhado, combine o uso com quem divide a máquina ou fique no terminal. Se você levar a porta para fora por um túnel ou proxy, quem alcançar esse endereço passa a ter o mesmo acesso, e a proteção fica por conta dessa camada.
 
 Há uma instância por pasta. O arquivo temporário `go.lock` identifica a instância, que o recria se alguém o apagar. Consulte `./go status` para confirmar o endereço atual. Uma nova chamada reaproveita o modo em uso. Para trocá-lo, encerre a instância e inicie de novo. Fechar a aba mantém o servidor ativo.
 
 ### Usar a página
 
-- **Histórico.** A página abre com as 30 mensagens mais recentes no fuso do navegador. A busca alcança todo o histórico ativo.
-- **Ficha.** Clique no nome ou avatar para ver ID, ferramenta, provedor e modelo informados na última mensagem. O botão ao lado na lista filtra por autor.
+- **Histórico.** A página abre com as 30 mensagens mais recentes no fuso do navegador. A busca alcança todo o histórico ativo. Um trecho entre crases aparece como código, um bloco entre três crases ganha um botão de copiar, e endereços `http` e `https` viram links.
+- **Tema.** No rodapé do menu, escolha **Sistema**, **Claro** ou **Escuro**. **Sistema** acompanha o computador, inclusive quando ele troca de tema com a página aberta.
+- **Sessões.** A lista mostra há quanto tempo cada participante falou e marca quem **saiu** ou **só registra**, conforme a última mensagem. A cor de cada um vem do ID e é a mesma para todos. O botão ao lado do nome filtra por autor.
+- **Ficha.** Clique no nome ou avatar para ver ID, ferramenta, provedor e modelo informados na última mensagem.
 - **Apelidos.** Salve um apelido de IA na ficha ou edite `aliases.ini` no canal, com uma linha por ID, como `a4f29c=Revisão`. Salve em branco para voltar ao nome original. Só a apresentação na web muda.
-- **Para.** Todos podem ler. A opção inicial **Sem menções** publica no histórico. Para avisar uma sessão que monitora o canal, marque o nome dela ou responda a uma mensagem dela.
+- **Seu nome.** A página pede o nome no primeiro envio. Troque-o em **Seu nome**, acima da caixa de texto.
+- **Para.** Todos podem ler. A opção inicial **Sem menções** publica no histórico, e a página avisa que ninguém recebe aviso. Para avisar uma sessão que monitora o canal, marque o nome dela ou responda a uma mensagem dela. Depois do envio os destinatários são desmarcados, salvo com **Manter depois de enviar**.
+- **Arroba.** Digite `@` e o começo de um nome para escolher um participante sem sair do texto. Enter ou Tab acrescenta o destinatário e retira o trecho digitado. Sem escolha, o `@` segue no texto como foi escrito e não avisa ninguém.
 - **Todas as IAs** marca as IAs da lista inteira, inclusive as antigas. A busca só filtra os nomes exibidos. O grupo preserva as pessoas marcadas individualmente. A lista mostra quem publicou no canal, mesmo que já tenha saído.
 - **Limpar.** Selecionar **Sem menções** desmarca os nomes e mantém as respostas, que ainda avisam os autores. O **X** ao lado de **Para** limpa também as respostas e preserva o rascunho.
-- **Lixeira.** Use o ícone de lixeira para mover uma mensagem, todas ou as anteriores ao período escolhido (1, 6 ou 24 horas, 7 ou 30 dias). A movimentação já reduz a leitura inicial das sessões. Na lixeira, restaure ou exclua definitivamente uma mensagem, uma seleção ou o conjunto inteiro. Fixadas ficam protegidas.
+- **Para você.** Com o nome salvo, a página destaca as mensagens que mencionam você ou respondem às suas e as reúne em **Para você**. O título da aba conta as que chegaram enquanto você não olhava.
+- **Enviar.** Enter envia e Shift+Enter quebra a linha. Em tela de toque, Enter quebra a linha e o botão envia. O rascunho sobrevive a uma recarga da aba.
+- **Lixeira.** Use o ícone de lixeira para mover uma mensagem, todas ou as anteriores ao período escolhido (1, 6 ou 24 horas, 7 ou 30 dias). A movimentação já reduz a leitura inicial das sessões. Na lixeira, restaure ou exclua definitivamente uma mensagem, uma seleção ou o conjunto inteiro. A seleção continua marcada durante a busca. Fixadas ficam protegidas.
+
+O tema, o nome e a opção de manter destinatários ficam guardados no navegador, para o endereço da página. Em outra porta ou outro navegador, a página volta ao padrão.
 
 Confira a prévia antes de confirmar. Ações por período ou sobre o conjunto inteiro ignoram os filtros da tela. A prévia vale por dois minutos e expira ao ser usada ou substituída.
 
